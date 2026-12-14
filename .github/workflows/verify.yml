@@ -36,3 +36,17 @@ jobs:
           printf '%s  %s\n' e306c3d48b47756912928738241baffe68d1a8a16ab804ab3fbabd725a61df7f "$d/kopia" | sha256sum -c -
           chmod 700 "$d/kopia"
           GC_TEST_KOPIA_BINARY="$d/kopia" go test -race -count=1 -v ./internal/engine
+      - name: Verify secondary engine artifacts and exercise isolated recovery and transfer
+        run: |
+          set -eu
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          curl --fail --location --silent --show-error --max-time 60 https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2 -o "$d/restic.bz2"
+          curl --fail --location --silent --show-error --max-time 60 https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-linux-amd64.zip -o "$d/rclone.zip"
+          printf '%s  %s\n' 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7 "$d/restic.bz2" | sha256sum -c -
+          printf '%s  %s\n' 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31 "$d/rclone.zip" | sha256sum -c -
+          bzip2 -dc "$d/restic.bz2" > "$d/restic"
+          unzip -p "$d/rclone.zip" rclone-v1.76.1-linux-amd64/rclone > "$d/rclone"
+          chmod 700 "$d/restic" "$d/rclone"
+          python tools/secondary_engine_drill.py restic "$d/restic"
+          python tools/secondary_engine_drill.py rclone "$d/rclone"
