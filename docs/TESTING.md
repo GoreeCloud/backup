@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.4. Last edited: 2026-12-14T17:45:58+00:00.
+Internal document revision: rev.5. Last edited: 2026-12-14T17:49:16+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -13,3 +13,5 @@ Native Go domain tests: `go test -race -cover ./...` (requires cgo and a compati
 Native adapter: set GC_TEST_KOPIA_BINARY to the verified Linux x64 executable and run `go test -count=1 -v ./internal/engine`. Requires executable tmpfs and findmnt. CI fetches the exact release archive, checks archive and executable hashes, and runs the integration test with race detection. Without the explicit binary the local integration test skips. VPS Go 1.27.5 native integration passed: 3 files, 4125 bytes, wrong password rejected, separate read-only recovery. No existing repository is accessed. Full metadata, corruption and interruption qualification remain outstanding.
 
 Extended native fixture: three files (4125 bytes), three directories including an empty directory, varied permission modes, deterministic modification times, and exact tree membership. A separately configured read-only reconnect rejects the deliberately invalid format of the newly created disposable repository; no existing repository is modified. Pre-start cancellation must return no receipt and context.Canceled. This is format rejection, not arbitrary content corruption or in-flight cancellation qualification.
+
+Recovery Passport domain tests cover valid detached signatures, tampering, incorrect and invalid keys, missing signature, wrong repository/snapshot, future and stale evidence, failed restores, oversized documents, malformed and noncanonical JSON, duplicate/unknown fields and unsupported versions. Tests generate ephemeral keys only. A verified signature authenticates an assertion, not the truth of a recovery result.
