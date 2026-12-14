@@ -1,9 +1,11 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.1. Last edited: 2026-12-14T17:32:53Z.
+Internal document revision: rev.2. Last edited: 2026-12-14T17:38:10+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
 Optional Linux drill: `python3 tools/kopia_recovery_drill.py /path/to/qualified/kopia`. Requires Python 3.11+, findmnt, the exact pinned Linux binary digest and /dev/shm tmpfs. No existing repository path is accepted; generated synthetic credentials are used in a sanitized subprocess environment, separate recovery config and cache, no persisted credentials, no keyring. All data is synthetic; temporary fixture auto-cleaned. Tmpfs can be swapped by the operating system; never use private data. No root, production mounts, live services, or existing repositories required.
 
 Observed 2026-12-14: Kopia 0.23.1 pinned revision, one snapshot, 3 files/4121 bytes verified, incorrect password rejected, separate readonly reconnect succeeded and restored content matched exactly. This establishes local engine behavior on one synthetic fixture, not independent physical recovery storage, full metadata fidelity, corruption detection, production integration or upstream dependency qualification. Installed binary hash matches existing local qualification record; official archive provenance not established here. CI runs reference and guard unit tests; the opt-in engine exercise requires the locally qualified binary.
+
+Native Go domain tests: `go test -race -cover ./...` (requires cgo and a compatible C compiler); `go vet ./...`; `gofmt -l internal/recovery` must be empty. The module pins minimum Go 1.26.10; CI uses that exact version. No external Go dependencies.
