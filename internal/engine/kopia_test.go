@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -29,8 +30,17 @@ func TestKopiaIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Files != 3 || got.Bytes != 4096+len("synthetic native Go recovery\n") || !got.WrongPasswordRejected || !got.ReadOnlyRecovery || got.Revision != KopiaRevision {
+	if got.Files != 3 || got.Bytes != 4096+len("synthetic native Go recovery\n") || !got.WrongPasswordRejected || !got.ReadOnlyRecovery || !got.MetadataVerified || !got.CorruptFormatRejected || got.Revision != KopiaRevision {
 		t.Fatalf("unexpected receipt: %+v", got)
 	}
 	t.Logf("synthetic recovery: %+v", got)
+}
+
+func TestCanceledBeforeWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	got, err := QualifyKopia(ctx, "not-a-binary")
+	if !errors.Is(err, context.Canceled) || got != (Receipt{}) {
+		t.Fatalf("canceled work returned %+v, %v", got, err)
+	}
 }

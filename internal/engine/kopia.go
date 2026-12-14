@@ -29,6 +29,8 @@ type Receipt struct {
 	Bytes                 int
 	WrongPasswordRejected bool
 	ReadOnlyRecovery      bool
+	MetadataVerified      bool
+	CorruptFormatRejected bool
 }
 
 func digest(path string) (string, error) {
@@ -59,6 +61,9 @@ var objectID = regexp.MustCompile("^[a-zA-Z0-9]+$")
 // synthetic, never passed on argv or included in returned diagnostics.
 func QualifyKopia(ctx context.Context, binary string) (Receipt, error) {
 	var receipt Receipt
+	if err := ctx.Err(); err != nil {
+		return receipt, err
+	}
 	abs, err := filepath.Abs(binary)
 	if err != nil {
 		return receipt, err
@@ -96,7 +101,7 @@ func QualifyKopia(ctx context.Context, binary string) (Receipt, error) {
 	if got, err := digest(staged); err != nil || got != KopiaDigest {
 		return receipt, errors.New("staged binary mismatch")
 	}
-	for _, name := range []string{"source", "source/nested", "repository", "home", "cache", "recovery-home", "recovery-cache", "denied-home", "denied-cache"} {
+	for _, name := range []string{"source", "source/nested", "repository", "home", "cache", "recovery-home", "recovery-cache", "denied-home", "denied-cache", "corrupt-home", "corrupt-cache", "source/empty-dir"} {
 		if err := os.Mkdir(filepath.Join(root, name), 0700); err != nil {
 			return receipt, err
 		}
@@ -104,6 +109,28 @@ func QualifyKopia(ctx context.Context, binary string) (Receipt, error) {
 	files := map[string][]byte{"plain.txt": []byte("synthetic native Go recovery\n"), "nested/binary.dat": bytes.Repeat([]byte{0, 1, 2, 255}, 1024), "empty": {}}
 	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(root, "source", name), data, 0600); err != nil {
+			return receipt, err
+		}
+	}
+	// Distinct modes and deterministic modification times exercise Linux metadata.
+	fixtureTime := time.Date(2025, 1, 2, 3, 4, 5, 0, time.UTC)
+	modes := map[string]os.FileMode{"plain.txt": 0600, "nested/binary.dat": 0640, "empty": 0644}
+	dirs := map[string]os.FileMode{".": 0700, "nested": 0750, "empty-dir": 0710}
+	for name, mode := range modes {
+		path := filepath.Join(root, "source", name)
+		if err := os.Chmod(path, mode); err != nil {
+			return receipt, err
+		}
+		if err := os.Chtimes(path, fixtureTime, fixtureTime); err != nil {
+			return receipt, err
+		}
+	}
+	for name, mode := range dirs {
+		path := filepath.Join(root, "source", name)
+		if err := os.Chmod(path, mode); err != nil {
+			return receipt, err
+		}
+		if err := os.Chtimes(path, fixtureTime, fixtureTime); err != nil {
 			return receipt, err
 		}
 	}
@@ -175,11 +202,22 @@ func QualifyKopia(ctx context.Context, binary string) (Receipt, error) {
 		return receipt, fmt.Errorf("restore: %w", err)
 	}
 	seen := map[string]bool{}
+	seenDirs := map[string]bool{}
 	err = filepath.WalkDir(dest, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
+			rel, err := filepath.Rel(dest, path)
+			if err != nil {
+				return err
+			}
+			mode, ok := dirs[rel]
+			info, err := entry.Info()
+			if !ok || err != nil || info.Mode().Perm() != mode || !info.ModTime().Equal(fixtureTime) {
+				return errors.New("restored directory metadata mismatch")
+			}
+			seenDirs[rel] = true
 			return nil
 		}
 		if !entry.Type().IsRegular() {
@@ -197,15 +235,36 @@ func QualifyKopia(ctx context.Context, binary string) (Receipt, error) {
 		if err != nil || !bytes.Equal(expected, actual) {
 			return errors.New("restored content mismatch")
 		}
+		info, err := entry.Info()
+		if err != nil || info.Mode().Perm() != modes[rel] || !info.ModTime().Equal(fixtureTime) {
+			return errors.New("restored file metadata mismatch")
+		}
 		seen[rel] = true
 		receipt.Bytes += len(actual)
 		return nil
 	})
-	if err != nil || len(seen) != len(files) {
+	if err != nil || len(seen) != len(files) || len(seenDirs) != len(dirs) {
 		return Receipt{}, errors.New("restored tree mismatch")
 	}
 	receipt.Files = len(seen)
 	receipt.Revision = KopiaRevision
 	receipt.ReadOnlyRecovery = true
+	receipt.MetadataVerified = true
+	// Only the newly created disposable repository is eligible for this negative
+	// test. A fresh configuration/cache must not accept an invalid format blob.
+	format := filepath.Join(root, "repository", "kopia.repository.f")
+	info, err := os.Lstat(format)
+	if err != nil || !info.Mode().IsRegular() {
+		return Receipt{}, errors.New("fixture repository format blob missing")
+	}
+	if err := os.WriteFile(format, []byte("invalid synthetic repository format"), 0600); err != nil {
+		return Receipt{}, err
+	}
+	if _, err := run("corrupt-home", pw, "repository", "connect", "filesystem", repo, "--readonly", "--no-persist-credentials", "--cache-directory="+filepath.Join(root, "corrupt-cache")); err == nil {
+		return Receipt{}, errors.New("invalid repository format accepted")
+	} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return Receipt{}, err
+	}
+	receipt.CorruptFormatRejected = true
 	return receipt, nil
 }
