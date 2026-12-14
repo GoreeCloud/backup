@@ -1,6 +1,6 @@
 # GoreeCloud Backup
 
-Internal document revision: rev.2. Last edited: 2026-12-14T17:38:10+00:00.
+Internal document revision: rev.3. Last edited: 2026-12-14T17:42:10+00:00.
 
 **Protect what matters. Recover on your terms.**
 
@@ -13,3 +13,5 @@ Run tests: `python3 -m unittest discover -s tests -v` and `go test ./...` (Go 1.
 See [features](docs/FEATURES.md), [roadmap](docs/ROADMAP.md), [objectives](docs/OBJECTIVES.md), [architecture](ARCHITECTURE.md), [imports](IMPORTS.md), and [security](SECURITY.md).
 
 An opt-in isolated Kopia qualification drill is documented in [testing](docs/TESTING.md).
+
+Native Go now includes an opt-in, synthetic-only Kopia qualification adapter. It does not accept operator repositories, production credentials or storage paths. See [testing](docs/TESTING.md).

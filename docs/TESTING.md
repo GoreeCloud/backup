@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.2. Last edited: 2026-12-14T17:38:10+00:00.
+Internal document revision: rev.3. Last edited: 2026-12-14T17:42:10+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -9,3 +9,5 @@ Optional Linux drill: `python3 tools/kopia_recovery_drill.py /path/to/qualified/
 Observed 2026-12-14: Kopia 0.23.1 pinned revision, one snapshot, 3 files/4121 bytes verified, incorrect password rejected, separate readonly reconnect succeeded and restored content matched exactly. This establishes local engine behavior on one synthetic fixture, not independent physical recovery storage, full metadata fidelity, corruption detection, production integration or upstream dependency qualification. Installed binary hash matches existing local qualification record; official archive provenance not established here. CI runs reference and guard unit tests; the opt-in engine exercise requires the locally qualified binary.
 
 Native Go domain tests: `go test -race -cover ./...` (requires cgo and a compatible C compiler); `go vet ./...`; `gofmt -l internal/recovery` must be empty. The module pins minimum Go 1.26.10; CI uses that exact version. No external Go dependencies.
+
+Native adapter: set GC_TEST_KOPIA_BINARY to the verified Linux x64 executable and run `go test -count=1 -v ./internal/engine`. Requires executable tmpfs and findmnt. CI fetches the exact release archive, checks archive and executable hashes, and runs the integration test with race detection. Without the explicit binary the local integration test skips. VPS Go 1.27.5 native integration passed: 3 files, 4125 bytes, wrong password rejected, separate read-only recovery. No existing repository is accessed. Full metadata, corruption and interruption qualification remain outstanding.

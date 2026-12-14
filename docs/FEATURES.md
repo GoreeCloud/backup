@@ -1,9 +1,11 @@
 # Features
 
-Internal document revision: rev.2. Last edited: 2026-12-14T17:38:10+00:00.
+Internal document revision: rev.3. Last edited: 2026-12-14T17:42:10+00:00.
 Implemented, locally testable reference logic: recovery-evidence classification (missing, failed, stale, verified), snapshot binding and supplied destination-observation eligibility. No actual recovery or mount attestation.
 Planned: encrypted incremental/full snapshots, policy schedules, compression/deduplication, repository catalog and browsing, file/folder restoration, integrity checks, retention, local/NAS/S3/B2/WebDAV/other qualified storage, remote replication, bandwidth controls, import/export/migration, device agents, centralized jobs, audit, application-consistent database/container backup and system recovery.
 Signature roadmap: Recovery Assurance (actual restore drills), Protection Mesh (workload coverage), Recovery Timeline, Resilience Vault (protected retention, independent copies), Application-Aware Recovery, Recovery Passport (portable authenticated manifest without plaintext credentials), Intelligent Protection (capacity and coverage alerts), local-first AI Recovery Assistant (redacted diagnostics, no autonomous destructive actions).
 Original web/desktop/mobile clients and CLI/API: dashboard, policy editor, repository and storage explorers, recovery wizard, monitor, security and integrations; accessible honest states. The isolated test harness exercises an installed pinned Kopia binary; production orchestration and integration are not implemented.
 
 Native Go implementation of recovery assurance and destination-observation eligibility, without external dependencies or storage I/O. CI includes formatting, vet, race-enabled tests and coverage; actual results are recorded in workflow runs.
+
+Native Go synthetic-only Kopia qualification adapter: private staged digest-checked binary, encrypted snapshot, full content verification, negative password test, separate read-only reconnect and exact restored tree comparison. No production backup API or storage writer.
