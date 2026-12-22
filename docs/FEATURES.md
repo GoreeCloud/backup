@@ -1,6 +1,6 @@
 # Features
 
-Internal document revision: rev.7. Last edited: 2026-12-22T08:45:23+00:00.
+Internal document revision: rev.8. Last edited: 2026-12-22T09:02:45+00:00.
 Implemented, locally testable reference logic: recovery-evidence classification (missing, failed, stale, verified), snapshot binding and supplied destination-observation eligibility. No actual recovery or mount attestation.
 Planned: encrypted incremental/full snapshots, policy schedules, compression/deduplication, repository catalog and browsing, file/folder restoration, integrity checks, retention, local/NAS/S3/B2/WebDAV/other qualified storage, remote replication, bandwidth controls, import/export/migration, device agents, centralized jobs, audit, application-consistent database/container backup and system recovery.
 Signature roadmap: Recovery Assurance (actual restore drills), Protection Mesh (workload coverage), Recovery Timeline, Resilience Vault (protected retention, independent copies), Application-Aware Recovery, Recovery Passport (portable authenticated manifest without plaintext credentials), Intelligent Protection (capacity and coverage alerts), local-first AI Recovery Assistant (redacted diagnostics, no autonomous destructive actions).
@@ -19,3 +19,5 @@ Secondary engine synthetic qualification harness: Restic encrypted snapshot, ful
 Fidelity record (`internal/fidelity`, Linux): an engine-independent description of a file tree, with hazard reporting, attribute and access-list repair, and exact comparison after a restore. See [testing](TESTING.md) for what Kopia loses without it. Not yet connected to a production backup job.
 
 A complete, successful Kopia qualification receipt can now be turned into a Recovery Passport. An incomplete receipt is refused. Signing still needs an approved external signer.
+
+Backup job contract (`internal/job`, Linux): versioned job documents, an engine interface, refusal before writing, change detection, verified completion and proven recovery. See [jobs](JOBS.md). No scheduler, real drive identification or production engine adapter exists yet.
