@@ -22,6 +22,7 @@ import (
 	"github.com/GoreeCloud/backup/internal/recovery"
 	"github.com/GoreeCloud/backup/internal/retention"
 	"github.com/GoreeCloud/backup/internal/strictjson"
+	"github.com/GoreeCloud/backup/internal/vouch"
 )
 
 // Exit codes, so that a scheduler can tell the outcomes apart.
@@ -35,6 +36,9 @@ const (
 const usage = `gc-backup: encrypted backups to an enrolled external drive (development version)
 
   gc-backup identify --folder FOLDER --name NAME   describe a drive for the settings file
+  gc-backup make-key --key-file FILE               make the key that vouch signs with, once
+  gc-backup vouch    --config FILE                 confirm this computer's drive to another
+                                                   computer, until stopped
   gc-backup create   --config FILE                 make the encrypted repository, once
   gc-backup run      --config FILE                 make one backup
   gc-backup status   --config FILE [--max-age 26h] show the last good backup, or a warning
@@ -56,55 +60,76 @@ type Config struct {
 	Computer       string                `json:"computer"`
 	Source         string                `json:"source"`
 	Repository     string                `json:"repository"`
-	Cache          string                `json:"cache"` // On the same drive.
-	State          string                `json:"state"` // On this computer. No backed-up content.
+	Cache          string                `json:"cache,omitempty"` // On the same drive. In memory for a remote one.
+	State          string                `json:"state"`           // On this computer. No backed-up content.
 	Kopia          string                `json:"kopia"`
 	PassphraseFile string                `json:"passphrase_file"`
 	MaxSeconds     int                   `json:"max_seconds"`
 	Attempts       int                   `json:"attempts"`
 	Accept         []fidelity.HazardKind `json:"accept"`
-	Drive          drive.Enrollment      `json:"drive"`
+	// Exactly one of these: a drive on this computer, or on another one.
+	Drive  drive.Enrollment `json:"drive,omitzero"`
+	Remote *Remote          `json:"remote,omitempty"`
 	// Retention is optional. Without it, no backup can be removed.
 	Retention *retention.Policy `json:"retention,omitempty"`
 }
 
-func loadConfig(path string) (Config, error) {
-	var c Config
+func readSettings(path string, v any) error {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return c, errors.New("the settings file cannot be opened")
+		return errors.New("the settings file cannot be opened")
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return c, err
+		return err
 	}
 	raw, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.Mode().IsRegular() || int(raw.Uid) != os.Geteuid() || info.Mode().Perm()&0o022 != 0 {
-		return c, errors.New("the settings file can be changed by others")
+		return errors.New("the settings file can be changed by others")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 64<<10))
 	if err != nil {
-		return c, err
+		return err
 	}
-	if err := strictjson.Unmarshal(b, &c); err != nil {
-		return c, fmt.Errorf("the settings file is not valid: %w", err)
+	if err := strictjson.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("the settings file is not valid: %w", err)
+	}
+	return nil
+}
+
+func loadConfig(path string) (Config, error) {
+	var c Config
+	if err := readSettings(path, &c); err != nil {
+		return c, err
 	}
 	if c.Version != 1 {
 		return c, errors.New("unsupported settings version")
 	}
 	for name, path := range map[string]string{"source": c.Source, "repository": c.Repository, "cache": c.Cache, "state": c.State, "kopia": c.Kopia, "passphrase_file": c.PassphraseFile} {
+		if name == "cache" && c.Remote != nil {
+			continue
+		}
 		if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 			return c, fmt.Errorf("%s must be a full path", name)
 		}
 	}
-	for _, other := range []string{c.Repository, c.Cache, c.State} {
+	for _, other := range append(c.folders(), c.State) {
 		if inside(other, c.Source) || inside(c.Source, other) {
 			return c, errors.New("the source and the backup folders must be separate")
 		}
 	}
-	if err := c.Drive.Validate(); err != nil {
-		return c, fmt.Errorf("drive: %w", err)
+	switch local := c.Drive != (drive.Enrollment{}); {
+	case local == (c.Remote != nil):
+		return c, errors.New("either drive or remote is needed, not both")
+	case local:
+		if err := c.Drive.Validate(); err != nil {
+			return c, fmt.Errorf("drive: %w", err)
+		}
+	default:
+		if err := c.Remote.validate(c); err != nil {
+			return c, fmt.Errorf("remote: %w", err)
+		}
 	}
 	if c.Retention != nil {
 		if err := c.Retention.Validate(); err != nil {
@@ -118,14 +143,44 @@ func inside(path, folder string) bool {
 	return path == folder || strings.HasPrefix(path, strings.TrimSuffix(folder, "/")+"/")
 }
 
+// folders are those on the drive.
+func (c Config) folders() []string {
+	if c.Remote != nil {
+		return []string{c.Repository}
+	}
+	return []string{c.Repository, c.Cache}
+}
+
+func (c Config) destinationID() string {
+	if c.Remote != nil {
+		return c.Remote.DestinationID
+	}
+	return c.Drive.DestinationID
+}
+
 func (c Config) spec(repositoryID string) job.Spec {
-	return job.Spec{Version: job.Version, JobID: c.JobID, DestinationID: c.Drive.DestinationID, RepositoryID: repositoryID,
+	return job.Spec{Version: job.Version, JobID: c.JobID, DestinationID: c.destinationID(), RepositoryID: repositoryID,
 		MaxSeconds: c.MaxSeconds, Attempts: c.Attempts, Accept: c.Accept}
 }
 
-func (c Config) kopia(readOnly bool) kopia.Settings {
-	return kopia.Settings{Binary: c.Kopia, Repository: c.Repository, State: c.State, Cache: c.Cache, Computer: c.Computer,
+// kopia makes the settings and a private folder in memory. A restore keeps the
+// cache there because the drive may be read-only, and a remote drive because a
+// cache behind a network is slower than none.
+func (a *App) kopia(c Config, readOnly bool) (kopia.Settings, string, error) {
+	s := kopia.Settings{Binary: c.Kopia, Repository: c.Repository, State: c.State, Cache: c.Cache, Computer: c.Computer,
 		Passphrase: kopia.PassphraseFile(c.PassphraseFile), ReadOnly: readOnly}
+	staging, err := os.MkdirTemp(a.Runtime, "gc-backup-")
+	if err != nil {
+		return s, "", errNoMemory
+	}
+	if readOnly || c.Remote != nil {
+		s.Cache, s.SmallCache = filepath.Join(staging, "cache"), true
+		if err := os.Mkdir(s.Cache, 0o700); err != nil {
+			os.RemoveAll(staging)
+			return s, "", errNoMemory
+		}
+	}
+	return s, staging, nil
 }
 
 // App runs one command.
@@ -135,6 +190,7 @@ type App struct {
 	Runtime string
 	// observer is replaced in tests, which have no USB drive.
 	observer func(folder string, e drive.Enrollment) job.Observer
+	every    time.Duration // Shorter in tests.
 }
 
 // New returns the command as the program uses it.
@@ -152,12 +208,12 @@ func (a *App) Run(ctx context.Context, arguments []string) int {
 	}
 	f := flag.NewFlagSet(arguments[0], flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	config := f.String("config", "", "")
+	config, keyFile := f.String("config", "", ""), f.String("key-file", "", "")
 	folder, name := f.String("folder", "", ""), f.String("name", "", "")
 	confirm := f.String("confirm", "", "")
 	target, record, repositoryID := f.String("target", "", ""), f.String("record", "", ""), f.String("repository-id", "", "")
 	maxAge, limit := f.Duration("max-age", 26*time.Hour, ""), f.Int("limit", 20, "")
-	allowed := map[string][]string{"identify": {"folder", "name"}, "create": {"config"}, "run": {"config"}, "status": {"config", "max-age"},
+	allowed := map[string][]string{"identify": {"folder", "name"}, "make-key": {"key-file"}, "vouch": {"config"}, "create": {"config"}, "run": {"config"}, "status": {"config", "max-age"},
 		"prune": {"config", "confirm"}, "list": {"config", "limit", "repository-id"}, "recover": {"config", "target", "record", "repository-id"}}[arguments[0]]
 	bad := allowed == nil || f.Parse(arguments[1:]) != nil || f.NArg() != 0
 	f.Visit(func(x *flag.Flag) {
@@ -171,8 +227,13 @@ func (a *App) Run(ctx context.Context, arguments []string) int {
 		fmt.Fprint(a.Err, usage)
 		return Usage
 	}
-	if arguments[0] == "identify" {
+	switch arguments[0] {
+	case "identify":
 		return a.identify(*folder, *name)
+	case "make-key":
+		return a.makeKey(*keyFile)
+	case "vouch":
+		return a.vouch(ctx, *config)
 	}
 	c, err := loadConfig(*config)
 	if err != nil {
@@ -223,15 +284,31 @@ func (a *App) identify(folder, name string) int {
 // onDrive requires that folders are on the enrolled drive. The cache is held to
 // the same rule, because it holds parts of the backup.
 func (a *App) onDrive(ctx context.Context, c Config, write bool, folders ...string) error {
-	for _, folder := range folders {
-		seen, err := a.observer(folder, c.Drive).Observe(ctx)
+	var observers []job.Observer
+	switch {
+	case c.Remote == nil:
+		for _, folder := range folders {
+			observers = append(observers, a.observer(folder, c.Drive))
+		}
+	case write:
+		observers = append(observers, c.Remote.observer(c.Repository))
+	default:
+		// Asking needs the other computer and write access. A restore must not
+		// depend on either: the repository identifier and the backup record
+		// already show whether the right thing is being read.
+	}
+	for _, o := range observers {
+		seen, err := o.Observe(ctx)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		if !write {
 			seen.Writable = true // Reading is enough, and safer, for a restore.
 		}
-		if err != nil || seen.ExpectedID != c.Drive.DestinationID || !recovery.DestinationEligible(seen) {
+		if errors.Is(err, vouch.ErrNoAnswer) || errors.Is(err, vouch.ErrWrongKey) {
+			return fmt.Errorf("%w: %w", errNotOnDrive, err)
+		}
+		if err != nil || seen.ExpectedID != c.destinationID() || !recovery.DestinationEligible(seen) {
 			return errNotOnDrive
 		}
 	}
@@ -253,12 +330,14 @@ func (a *App) create(ctx context.Context, c Config) int {
 	// Mkdir, not MkdirAll: a missing parent usually means a missing drive.
 	var made []string
 	undo := func() {
-		os.Remove(filepath.Join(c.Cache, "kopia"))
+		if c.Cache != "" {
+			os.Remove(filepath.Join(c.Cache, "kopia"))
+		}
 		for _, folder := range made {
 			os.Remove(folder) // Only succeeds while empty.
 		}
 	}
-	for _, folder := range []string{c.Repository, c.Cache} {
+	for _, folder := range c.folders() {
 		if err := os.Mkdir(folder, 0o700); err == nil {
 			made = append(made, folder)
 		} else if !errors.Is(err, os.ErrExist) {
@@ -266,11 +345,17 @@ func (a *App) create(ctx context.Context, c Config) int {
 			return a.fail(Declined, errors.New("the folder that should hold the backups does not exist; is the drive connected?"))
 		}
 	}
-	if err := a.onDrive(ctx, c, true, c.Repository, c.Cache); err != nil {
+	if err := a.onDrive(ctx, c, true, c.folders()...); err != nil {
 		undo()
 		return a.fail(Declined, err)
 	}
-	id, err := kopia.Create(ctx, c.kopia(false))
+	settings, staging, err := a.kopia(c, false)
+	if err != nil {
+		undo()
+		return a.fail(Declined, err)
+	}
+	defer os.RemoveAll(staging)
+	id, err := kopia.Create(ctx, settings)
 	if err != nil {
 		undo()
 		return a.fail(Problem, err)
@@ -285,25 +370,16 @@ func (a *App) create(ctx context.Context, c Config) int {
 
 // open checks the drive before it touches the repository.
 func (a *App) open(ctx context.Context, c Config, readOnly bool) (*kopia.Engine, string, error) {
-	folders := []string{c.Repository, c.Cache}
+	folders := c.folders()
 	if readOnly {
 		folders = folders[:1]
 	}
 	if err := a.onDrive(ctx, c, !readOnly, folders...); err != nil {
 		return nil, "", err
 	}
-	staging, err := os.MkdirTemp(a.Runtime, "gc-backup-")
+	settings, staging, err := a.kopia(c, readOnly)
 	if err != nil {
-		return nil, "", errNoMemory
-	}
-	settings := c.kopia(readOnly)
-	if readOnly {
-		// The drive may be mounted read-only, so the cache goes to memory.
-		settings.Cache = filepath.Join(staging, "cache")
-		if err := os.Mkdir(settings.Cache, 0o700); err != nil {
-			os.RemoveAll(staging)
-			return nil, "", errNoMemory
-		}
+		return nil, "", err
 	}
 	e, err := kopia.Open(ctx, settings)
 	if err != nil {
@@ -343,7 +419,12 @@ func (a *App) run(ctx context.Context, c Config) int {
 	if err := writeJSON(c.State, attemptFile, attempt); err != nil {
 		return a.fail(Problem, err)
 	}
-	r := job.Runner{Engine: e, Destination: a.observer(c.Repository, c.Drive), Staging: staging}
+	r := job.Runner{Engine: e, Staging: staging}
+	if c.Remote != nil {
+		r.Destination = c.Remote.observer(c.Repository)
+	} else {
+		r.Destination = a.observer(c.Repository, c.Drive)
+	}
 	result, err := r.Run(ctx, c.spec(p.RepositoryID), c.Source)
 	return a.finish(c, result, err)
 }
@@ -552,10 +633,15 @@ func (a *App) prune(ctx context.Context, c Config, confirm string) int {
 	// Apply check that the repository is still the same.
 	finish()
 	finish = func() {}
-	if err := a.onDrive(ctx, c, true, c.Repository, c.Cache); err != nil {
+	if err := a.onDrive(ctx, c, true, c.folders()...); err != nil {
 		return a.fail(Declined, err)
 	}
-	w, err := kopia.OpenRetention(ctx, c.kopia(false))
+	settings, staging, err := a.kopia(c, false)
+	if err != nil {
+		return a.fail(Declined, err)
+	}
+	defer os.RemoveAll(staging)
+	w, err := kopia.OpenRetention(ctx, settings)
 	if err != nil {
 		return a.fail(Problem, err)
 	}
@@ -619,7 +705,7 @@ func explain(r job.Reason) string {
 	if text, ok := map[job.Reason]string{
 		job.InvalidJob:         "the settings are not valid",
 		job.UnsafeStaging:      "no private folder in memory is available",
-		job.WrongDestination:   "the enrolled drive is not there, or it cannot be written",
+		job.WrongDestination:   "the enrolled drive is not there, cannot be written or was not confirmed",
 		job.WrongRepository:    "the drive holds a different repository",
 		job.SourceUnreadable:   "part of the source cannot be read",
 		job.LossNotAccepted:    "the source holds something the backup cannot keep as it is; see docs/JOBS.md",

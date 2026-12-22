@@ -1,6 +1,6 @@
 # Changelog
 
-Internal document revision: rev.13. Last edited: 2026-12-22T12:40:22+00:00.
+Internal document revision: rev.14. Last edited: 2026-12-22T18:01:02+00:00.
 Unreleased: clean-slate original documentation and offline recovery-evidence and storage eligibility reference rules. No engine import, release or deployment.
 
 Unreleased: opt-in RAM-backed synthetic Kopia backup, 100% content verification, wrong-password rejection and byte-identical restore; no operational integration.
@@ -28,3 +28,5 @@ Unreleased: Kopia repository adapter for backup jobs, with safe settings enforce
 Unreleased: development version of the `gc-backup` command, including recovery after the computer is lost. A wrong passphrase no longer breaks later runs or endangers other files beside Kopia's cache.
 
 Unreleased: `gc-backup prune`, which shows which old backups are no longer needed and removes them only after confirmation of that exact plan. Backup runs still cannot delete anything. Records are now recognized before they are loaded, so files are never read into memory by mistake.
+
+Unreleased: `gc-backup` can use a USB drive on another computer, which confirms it with the new `make-key` and `vouch` commands. Nothing is written or removed without that confirmation; restores do not depend on it. For such a drive, Kopia's cache stays in memory.

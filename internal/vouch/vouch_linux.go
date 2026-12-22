@@ -63,8 +63,12 @@ var (
 	opaque  = regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$")
 )
 
-// ErrNoAnswer means nothing vouched for the drive in time.
-var ErrNoAnswer = errors.New("no computer vouched for the backup drive")
+var (
+	// ErrNoAnswer means nothing vouched for the drive in time.
+	ErrNoAnswer = errors.New("no computer vouched for the backup drive")
+	// ErrWrongKey means that another key signed the answer.
+	ErrWrongKey = errors.New("the answer is not signed by the enrolled computer")
+)
 
 type statement struct {
 	Format        string `json:"format"`
@@ -96,32 +100,31 @@ type Voucher struct {
 	observe       func(ctx context.Context, folder string) (recovery.DestinationObservation, error)
 }
 
-// NewVoucher prepares to answer for one repository on an enrolled drive.
-func NewVoucher(repository string, enrollment drive.Enrollment, signer crypto.Signer) (*Voucher, error) {
+// NewVoucher prepares to answer for one repository on an enrolled drive. observe
+// looks at the hardware below a folder; see drive.Observer.
+func NewVoucher(repository string, enrollment drive.Enrollment, signer crypto.Signer, observe func(ctx context.Context, folder string) (recovery.DestinationObservation, error)) (*Voucher, error) {
 	if err := enrollment.Validate(); err != nil {
 		return nil, err
 	}
 	if !filepath.IsAbs(repository) {
 		return nil, errors.New("repository must be an absolute path")
 	}
-	if signer == nil {
-		return nil, errors.New("signing key required")
+	if signer == nil || observe == nil {
+		return nil, errors.New("signing key and drive check required")
 	}
 	if key, ok := signer.Public().(ed25519.PublicKey); !ok || len(key) != ed25519.PublicKeySize {
 		return nil, errors.New("an Ed25519 signing key is required")
 	}
-	return &Voucher{repository, enrollment.DestinationID, signer, func(ctx context.Context, folder string) (recovery.DestinationObservation, error) {
-		return drive.Observer{Folder: folder, Enrollment: enrollment}.Observe(ctx)
-	}}, nil
+	return &Voucher{repository, enrollment.DestinationID, signer, observe}, nil
 }
 
-// Serve answers questions until ctx ends. A failed pass is reported and the next
-// one tried, so an unplugged drive does not stop the service.
+// Serve answers questions until ctx ends. The outcome of every pass is reported,
+// and a failed one is tried again, so an unplugged drive does not stop it.
 func (v *Voucher) Serve(ctx context.Context, every time.Duration, report func(error)) error {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	for {
-		if _, err := v.Answer(ctx); err != nil && ctx.Err() == nil {
+		if _, err := v.Answer(ctx); ctx.Err() == nil {
 			report(err)
 		}
 		select {
@@ -311,7 +314,7 @@ func (o Observer) accept(b []byte, number string) (recovery.DestinationObservati
 		return none, errors.New("unreadable answer")
 	}
 	if !ed25519.Verify(o.Key, append([]byte(context1), e.Statement...), e.Signature) {
-		return none, errors.New("answer is not signed by the enrolled computer")
+		return none, ErrWrongKey
 	}
 	var s statement
 	if err := strictjson.Unmarshal(e.Statement, &s); err != nil || s.Format != format || s.Version != version {

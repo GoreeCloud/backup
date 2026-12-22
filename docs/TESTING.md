@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.13. Last edited: 2026-12-22T12:40:22+00:00.
+Internal document revision: rev.14. Last edited: 2026-12-22T18:01:02+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -75,7 +75,7 @@ It replaces the earlier in-memory adapter that `./internal/engine` used to run t
 
 ## The gc-backup command
 
-With `GC_TEST_KOPIA_BINARY` set, `go test ./internal/app` runs the whole command with made-up files: create, run, status, list, recover, recovery on another computer from a read-only drive, and every refusal. The USB drive is simulated.
+With `GC_TEST_KOPIA_BINARY` set, `go test ./internal/app` runs the whole command with made-up files: create, run, status, list, recover, recovery on another computer from a read-only drive, and every refusal. The USB drive is simulated. A drive on another computer is tested with the real `vouch` command, a new key for each run, and no answer, a refusal and a wrong key.
 
 Observed December 22, 2026 on one Linux computer with a real USB drive, a scratch folder and made-up files: the drive was identified and an internal folder refused; a backup was made and restored with identical content; it was found and restored again with a new state folder; a run with the drive missing was refused and wrote nothing; and a run stopped part way was reported, after which the next one succeeded.
 
@@ -85,4 +85,6 @@ Observed December 22, 2026 on one Linux computer with a real USB drive, a scratc
 
 With `GC_TEST_KOPIA_BINARY` set, the tests of `./internal/kopia` and `./internal/app` also remove real snapshots of made-up files, restore both remaining backups afterwards, and check that nothing is removed when the newest backup is damaged.
 
-Not covered: removal on a real USB drive, and the freeing of space by Kopia's maintenance afterwards.
+Observed December 22, 2026 between two Linux computers, with a real USB drive reached through an SFTP network folder, made-up files, a scratch folder and a throwaway key: a repository was created; three backups succeeded; one was removed with `prune`; the last one was restored with identical content; and with `vouch` stopped, a backup was refused and a restore still worked. A backup of 3 MB took about two minutes. With the cache on the drive it had taken six to seven, which is why it now stays in memory.
+
+Not covered: the freeing of space by Kopia's maintenance after a removal.

@@ -29,14 +29,20 @@ func TestAcrossComputers(t *testing.T) {
 		check(t, err)
 		public, private, err := ed25519.GenerateKey(rand.Reader)
 		check(t, err)
-		v, err := NewVoucher(repository, enrollment, private)
+		v, err := NewVoucher(repository, enrollment, private, func(ctx context.Context, folder string) (recovery.DestinationObservation, error) {
+			return drive.Observer{Folder: folder, Enrollment: enrollment}.Observe(ctx)
+		})
 		check(t, err)
 		duration, err := time.ParseDuration(os.Getenv("GC_TEST_VOUCH_FOR"))
 		check(t, err)
 		os.Stdout.WriteString("public key " + hex.EncodeToString(public) + "\n")
 		ctx, cancel := context.WithTimeout(context.Background(), duration)
 		defer cancel()
-		v.Serve(ctx, 250*time.Millisecond, func(err error) { t.Log(err) })
+		v.Serve(ctx, 250*time.Millisecond, func(err error) {
+			if err != nil {
+				t.Log(err)
+			}
+		})
 	case "ask":
 		key, err := hex.DecodeString(os.Getenv("GC_TEST_VOUCH_KEY"))
 		check(t, err)

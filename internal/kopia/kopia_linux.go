@@ -77,6 +77,8 @@ type Settings struct {
 	Passphrase func() (string, error)
 	// ReadOnly is for recovery. It cannot change the repository.
 	ReadOnly bool
+	// SmallCache suits a cache that is kept in memory.
+	SmallCache bool
 }
 
 // PassphraseFile reads a passphrase from a file that only its owner can access.
@@ -157,9 +159,7 @@ func Open(ctx context.Context, s Settings) (*Engine, error) {
 	}
 	arguments := append([]string{"repository", "connect", "filesystem"}, e.connection()...)
 	if s.ReadOnly {
-		// Recovery may keep its cache in memory, so keep it small.
-		arguments = append(arguments, "--readonly", "--content-cache-size-mb=100", "--content-cache-size-limit-mb=200",
-			"--metadata-cache-size-mb=100", "--metadata-cache-size-limit-mb=200")
+		arguments = append(arguments, "--readonly")
 	}
 	if _, err = e.run(ctx, arguments...); err == nil {
 		err = e.checkSettings(ctx)
@@ -270,8 +270,13 @@ func (e *Engine) checkBinary() error {
 func (e *Engine) cache() string { return filepath.Join(e.settings.Cache, "kopia") }
 
 func (e *Engine) connection() []string {
-	return []string{"--path=" + e.settings.Repository, "--no-persist-credentials", "--cache-directory=" + e.cache(),
+	arguments := []string{"--path=" + e.settings.Repository, "--no-persist-credentials", "--cache-directory=" + e.cache(),
 		"--override-hostname=" + e.settings.Computer, "--override-username=goreecloud"}
+	if e.settings.SmallCache {
+		arguments = append(arguments, "--content-cache-size-mb=100", "--content-cache-size-limit-mb=200",
+			"--metadata-cache-size-mb=100", "--metadata-cache-size-limit-mb=200")
+	}
+	return arguments
 }
 
 // Close releases the lock and removes this connection's temporary settings.

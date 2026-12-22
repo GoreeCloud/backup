@@ -1,10 +1,10 @@
 # The gc-backup command
 
-Internal document revision: rev.2. Last edited: 2026-12-22T12:40:22+00:00.
+Internal document revision: rev.3. Last edited: 2026-12-22T18:01:02+00:00.
 
 **Development version.** It has been tested only with made-up files. Do not rely on it for real data yet. Linux x64 only.
 
-`gc-backup` makes encrypted backups to an enrolled USB drive on the same computer. It follows the rules in [jobs](JOBS.md), [drives](DRIVES.md) and [Kopia repositories](KOPIA.md).
+`gc-backup` makes encrypted backups to an enrolled USB drive, on the same computer or on another one that shares it over the network. It follows the rules in [jobs](JOBS.md), [drives](DRIVES.md) and [Kopia repositories](KOPIA.md).
 
 Build: `CGO_ENABLED=0 go build -trimpath ./cmd/gc-backup`. It also needs the reviewed Kopia 0.23.1 program.
 
@@ -13,6 +13,8 @@ Build: `CGO_ENABLED=0 go build -trimpath ./cmd/gc-backup`. It also needs the rev
 | Command | What it does |
 | --- | --- |
 | `identify --folder FOLDER --name NAME` | Describes the external drive that holds a folder, for the settings file. Changes nothing |
+| `make-key --key-file FILE` | Makes the signing key of a computer that shares its drive. Never replaces one |
+| `vouch --config FILE` | Confirms this computer's drive to another computer, until stopped |
 | `create --config FILE` | Makes the encrypted repository, once, and prints its identifier |
 | `run --config FILE` | Makes one backup |
 | `status --config FILE [--max-age 26h]` | Shows the last good backup, or a warning if one failed, was interrupted or is late |
@@ -51,6 +53,39 @@ It must not be writable by other accounts. Unknown settings are an error.
 - `retention` is optional and allows old backups to be removed. See [removing old backups](RETENTION.md).
 - `accept` lists losses you agree to, such as `hard-link`. See [jobs](JOBS.md).
 
+## A drive on another computer
+
+A folder that is reached over the network says nothing about the disk behind it. So the computer that holds the drive confirms it each time. [Drives](DRIVES.md) explains how.
+
+**On the computer with the drive:**
+
+1. In the folder that will hold the repository, make a folder named `gc-vouch`.
+2. Run `gc-backup make-key --key-file FILE`. Keep that file there. Note the public key it prints.
+3. Run `gc-backup identify`, and write a settings file for `vouch`:
+
+   ```json
+   {
+     "version": 1,
+     "repository": "/media/example/drive/other-computer/repository",
+     "key_file": "/home/example/.config/gc-backup/vouch-key",
+     "drive": {}
+   }
+   ```
+
+4. Keep `gc-backup vouch --config FILE` running, for example as a user service of systemd. It speaks up only when it stops or starts being able to answer.
+
+**On the computer to back up**, use the settings above, but without `drive` and `cache`. Add this instead:
+
+```json
+"remote": {"destination_id": "NAME", "key": "PUBLIC KEY", "wait_seconds": 60}
+```
+
+`destination_id` is the name given to `identify`. `repository` is the path as this computer sees it.
+
+Without a confirmation, nothing is written or removed. `list`, `recover` and the preview of `prune` do not ask, so a restore works even if the other computer's `vouch` is not running. They still check that it is the right repository.
+
+The cache stays in memory. On the drive it would make each step several times slower.
+
 ## If the computer is lost
 
 You need the drive, the passphrase and the identifier that `create` printed. Keep the last two away from the computer.
@@ -69,5 +104,6 @@ The state folder holds the repository identifier, the last attempt, the last goo
 
 - No schedule and no alerts. Old backups are removed only by hand, with `prune`.
 - One source folder for each settings file. It does not pause applications or databases.
-- Only a USB drive on the same computer. A drive on another computer needs the signed confirmation in [drives](DRIVES.md), which this command does not offer yet.
+- Over a network, each backup has a fixed cost of a few minutes, however small it is.
+- `vouch` serves one repository. No service file is installed for it.
 - Every run reads back its whole backup.

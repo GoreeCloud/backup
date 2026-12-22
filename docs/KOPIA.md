@@ -1,6 +1,6 @@
 # Kopia repositories
 
-Internal document revision: rev.3. Last edited: 2026-12-22T12:40:22+00:00.
+Internal document revision: rev.4. Last edited: 2026-12-22T18:01:02+00:00.
 
 `internal/kopia` (Linux x64) lets a [backup job](JOBS.md) use a lasting Kopia repository. It is a library, tested with synthetic data only. [gc-backup](COMMAND.md) is a development command that uses it. There is no service or schedule, and no real repository uses it yet.
 
@@ -32,7 +32,7 @@ All three must already exist and be private to one account.
 | Folder | Contents |
 | --- | --- |
 | Repository | The encrypted backups. Must be on the backup drive |
-| Cache | Encrypted parts of the backups. Must also be somewhere backups are allowed |
+| Cache | Encrypted parts of the backups. Must also be somewhere backups are allowed, or in memory with a small limit |
 | State | The lock, temporary settings and the last Kopia error, which may name files. No backed-up content |
 
 ## Limits
