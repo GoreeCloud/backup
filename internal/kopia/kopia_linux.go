@@ -4,7 +4,8 @@
 // repository whose settings could leave files out, delete older backups or run
 // commands. Kopia's own defaults do the first two without reporting an error.
 //
-// It implements job.Engine and has no way to delete a snapshot.
+// Engine implements job.Engine and has no way to delete a snapshot. Only the
+// separate Retention type can, and only for the retention package.
 package kopia
 
 import (
@@ -26,6 +27,7 @@ import (
 	"time"
 
 	"github.com/GoreeCloud/backup/internal/job"
+	"github.com/GoreeCloud/backup/internal/retention"
 )
 
 // The reviewed release: Kopia 0.23.1 for Linux x64.
@@ -428,7 +430,11 @@ type snapshot struct {
 	Incomplete string            `json:"incompleteReason"`
 	Start      time.Time         `json:"startTime"`
 	Tags       map[string]string `json:"tags"`
-	Stats      struct {
+	Source     struct {
+		Host string `json:"host"`
+		Path string `json:"path"`
+	} `json:"source"`
+	Stats struct {
 		Errors  int `json:"errorCount"`
 		Ignored int `json:"ignoredErrorCount"`
 	} `json:"stats"`
@@ -515,6 +521,58 @@ func (e *Engine) Newest(ctx context.Context) ([]string, error) {
 		}
 	}
 	return ids, nil
+}
+
+// Snapshots lists everything in the repository, whoever made it.
+func (e *Engine) Snapshots(ctx context.Context) ([]retention.Snapshot, error) {
+	all, err := e.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]retention.Snapshot, 0, len(all))
+	for _, s := range all {
+		if !opaque.MatchString(s.ID) {
+			return nil, errors.New("snapshot list cannot be read")
+		}
+		out = append(out, retention.Snapshot{ID: s.ID, RunID: s.Tags["tag:run"], Computer: s.Source.Host, Source: s.Source.Path, Start: s.Start})
+	}
+	return out, nil
+}
+
+// TopNames lists the names at the top of a snapshot.
+func (e *Engine) TopNames(ctx context.Context, id string) ([]string, error) {
+	if !opaque.MatchString(id) {
+		return nil, errors.New("invalid snapshot identifier")
+	}
+	b, err := e.run(ctx, "ls", id)
+	if err != nil {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(string(b), "\n"), "\n"), nil
+}
+
+// Retention is a connection that may also delete snapshots. Jobs never get one.
+type Retention struct{ *Engine }
+
+var _ retention.Remover = Retention{}
+
+// OpenRetention connects for removing old backups.
+func OpenRetention(ctx context.Context, s Settings) (Retention, error) {
+	if s.ReadOnly {
+		return Retention{}, errors.New("this connection is read-only")
+	}
+	e, err := Open(ctx, s)
+	return Retention{e}, err
+}
+
+// Remove deletes one snapshot from the list. Kopia frees the space later, during
+// maintenance, and only for data that no other snapshot uses.
+func (r Retention) Remove(ctx context.Context, id string) error {
+	if !opaque.MatchString(id) {
+		return errors.New("invalid snapshot identifier")
+	}
+	_, err := r.run(ctx, "snapshot", "delete", id, "--delete")
+	return err
 }
 
 // Verify reads back all data of the given snapshots.

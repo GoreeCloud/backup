@@ -1,6 +1,6 @@
 # The gc-backup command
 
-Internal document revision: rev.1. Last edited: 2026-12-22T12:18:57+00:00.
+Internal document revision: rev.2. Last edited: 2026-12-22T12:40:22+00:00.
 
 **Development version.** It has been tested only with made-up files. Do not rely on it for real data yet. Linux x64 only.
 
@@ -18,8 +18,9 @@ Build: `CGO_ENABLED=0 go build -trimpath ./cmd/gc-backup`. It also needs the rev
 | `status --config FILE [--max-age 26h]` | Shows the last good backup, or a warning if one failed, was interrupted or is late |
 | `list --config FILE [--limit 20]` | Lists finished backups, newest first |
 | `recover --config FILE --target FOLDER [--record ID]` | Restores into a new folder. Without `--record`, it uses this computer's last good backup |
+| `prune --config FILE [--confirm CODE]` | Shows which old backups would be removed. Removes them only with the code it printed. See [removing old backups](RETENTION.md) |
 
-Exit codes: 0 for success, 1 for a failure or warning, 2 for wrong arguments or settings, 3 when a rule stopped the command before it wrote a backup.
+Exit codes: 0 for success, 1 for a failure or warning, 2 for wrong arguments or settings, 3 when a rule stopped the command before it wrote or removed a backup.
 
 ## Settings file
 
@@ -47,6 +48,7 @@ It must not be writable by other accounts. Unknown settings are an error.
 - The folder that will hold `repository` and `cache` must already exist on the drive. If it is missing, `create` assumes that the drive is not connected.
 - `cache` holds encrypted parts of the backup, so it must also be on the drive.
 - `passphrase_file` holds one line of at least 20 characters, and only its owner may read it.
+- `retention` is optional and allows old backups to be removed. See [removing old backups](RETENTION.md).
 - `accept` lists losses you agree to, such as `hard-link`. See [jobs](JOBS.md).
 
 ## If the computer is lost
@@ -65,7 +67,7 @@ The state folder holds the repository identifier, the last attempt, the last goo
 
 ## Limits
 
-- No schedule, no alerts and no way to remove old backups. Repositories only grow.
+- No schedule and no alerts. Old backups are removed only by hand, with `prune`.
 - One source folder for each settings file. It does not pause applications or databases.
 - Only a USB drive on the same computer. A drive on another computer needs the signed confirmation in [drives](DRIVES.md), which this command does not offer yet.
 - Every run reads back its whole backup.

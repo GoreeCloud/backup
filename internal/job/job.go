@@ -35,6 +35,8 @@ type Engine interface {
 	BackUp(ctx context.Context, folder, runID string) (Stored, error)
 	// Verify reads back and checks all data of the given snapshots.
 	Verify(ctx context.Context, snapshots ...string) error
+	// TopNames lists the names at the top of a snapshot without restoring it.
+	TopNames(ctx context.Context, snapshot string) ([]string, error)
 	// Restore writes a snapshot to target, which does not exist yet.
 	Restore(ctx context.Context, snapshot, target string) error
 }
@@ -181,6 +183,7 @@ type Recovered struct {
 // RunInfo describes a finished run, as recorded inside the repository.
 type RunInfo struct {
 	RecordSnapshot string                      `json:"record_snapshot"`
+	TreeSnapshot   string                      `json:"tree_snapshot"`
 	JobID          string                      `json:"job_id"`
 	RunID          string                      `json:"run_id"`
 	Created        time.Time                   `json:"created"`
@@ -218,6 +221,9 @@ type manifest struct {
 	Accepted     []fidelity.HazardKind `json:"accepted"`
 	Created      time.Time             `json:"created"`
 }
+
+// ManifestName is the file that marks a snapshot as the record of a finished run.
+const ManifestName = "run.json"
 
 const manifestFormat = "goreecloud-backup-run"
 

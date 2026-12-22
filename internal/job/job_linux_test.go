@@ -30,6 +30,7 @@ type fakeEngine struct {
 	store      string
 	repository string
 	backUps    int
+	restored   []string
 	onBackUp   func(n int, folder string) (skipID bool, err error)
 	onVerify   func() error
 	misses     func(*Stored) // Makes the snapshot hold something else.
@@ -86,7 +87,17 @@ func (e *fakeEngine) Verify(ctx context.Context, snapshots ...string) error {
 	return ctx.Err()
 }
 
+func (e *fakeEngine) TopNames(_ context.Context, snapshot string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(e.store, snapshot))
+	var names []string
+	for _, x := range entries {
+		names = append(names, x.Name())
+	}
+	return names, err
+}
+
 func (e *fakeEngine) Restore(ctx context.Context, snapshot, target string) error {
+	e.restored = append(e.restored, snapshot)
 	return copyTree(filepath.Join(e.store, snapshot), target)
 }
 
@@ -352,6 +363,25 @@ func TestFailuresAfterWriting(t *testing.T) {
 				t.Fatalf("unfinished snapshots: %v", got.Unfinished)
 			}
 		})
+	}
+}
+
+func TestFilesAreNeverLoadedToFindARecord(t *testing.T) {
+	f := setUp(t)
+	made := f.expect(t, context.Background(), Succeeded, "")
+	var failure *Failure
+	if _, err := f.Describe(context.Background(), "repo1", "snap1"); !errors.As(err, &failure) || failure.Reason != InvalidRecord {
+		t.Fatalf("files taken for a record: %v", err)
+	}
+	if len(f.engine.restored) != 0 {
+		t.Fatal("the files were restored to memory")
+	}
+	info, err := f.Describe(context.Background(), "repo1", made.RecordSnapshot)
+	if err != nil || info.TreeSnapshot != "snap1" || info.JobID != "job1" || info.Files != 2 {
+		t.Fatalf("%+v %v", info, err)
+	}
+	if _, err := f.Describe(context.Background(), "repo2", made.RecordSnapshot); err == nil {
+		t.Fatal("record accepted for another repository")
 	}
 }
 

@@ -20,7 +20,7 @@ import (
 
 const (
 	recordName   = "record.jsonl"
-	manifestName = "run.json"
+	manifestName = ManifestName
 )
 
 // Runner applies the contract. It does not stop two runs from overlapping; the
@@ -297,7 +297,7 @@ func (r Runner) Describe(ctx context.Context, repositoryID, recordSnapshot strin
 	if f != nil {
 		return RunInfo{}, interrupted(ctx, ctx, f)
 	}
-	info := RunInfo{RecordSnapshot: recordSnapshot, JobID: m.JobID, RunID: m.RunID, Created: m.Created, Losses: count(record.Hazards())}
+	info := RunInfo{RecordSnapshot: recordSnapshot, TreeSnapshot: m.TreeSnapshot, JobID: m.JobID, RunID: m.RunID, Created: m.Created, Losses: count(record.Hazards())}
 	info.Files, info.Bytes = totals(record)
 	return info, nil
 }
@@ -307,6 +307,16 @@ func (r Runner) readRecord(ctx context.Context, repositoryID, snapshot string) (
 	var m manifest
 	bad := func(err error) (manifest, fidelity.Record, *Failure) {
 		return manifest{}, fidelity.Record{}, &Failure{InvalidRecord, err}
+	}
+	// Records are restored to memory. The files of a backup may be far larger
+	// than memory, so make sure that this is a record first.
+	names, err := r.Engine.TopNames(ctx, snapshot)
+	if err != nil {
+		return manifest{}, fidelity.Record{}, &Failure{EngineFailed, err}
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{recordName, manifestName}) {
+		return bad(errors.New("this snapshot holds something else"))
 	}
 	folder, err := os.MkdirTemp(r.Staging, "recover-")
 	if err != nil {

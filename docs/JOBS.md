@@ -1,6 +1,6 @@
 # Backup job contract
 
-Internal document revision: rev.5. Last edited: 2026-12-22T12:18:57+00:00.
+Internal document revision: rev.6. Last edited: 2026-12-22T12:40:22+00:00.
 
 `internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. It is a library: there is no scheduler or service yet. [gc-backup](COMMAND.md) is a development command that uses it. The engine adapter is described in [Kopia repositories](KOPIA.md).
 
@@ -29,7 +29,7 @@ Each run makes two snapshots: the files, then a record that describes them. The 
 | `failed` | Something was attempted; do not rely on it |
 | `canceled` | Stopped on request |
 
-A result gives a fixed reason code, counts and opaque identifiers, never paths or file names. Snapshots that a run cannot vouch for are listed as `unfinished`. The job never deletes them, because deleting needs separate authority.
+A result gives a fixed reason code, counts and opaque identifiers, never paths or file names. Snapshots that a run cannot vouch for are listed as `unfinished`. The job never deletes them. That is done separately; see [removing old backups](RETENTION.md).
 
 ## Recovery
 

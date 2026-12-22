@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -16,7 +17,9 @@ import (
 	"github.com/GoreeCloud/backup/internal/drive"
 	"github.com/GoreeCloud/backup/internal/fidelity"
 	"github.com/GoreeCloud/backup/internal/job"
+	"github.com/GoreeCloud/backup/internal/kopia"
 	"github.com/GoreeCloud/backup/internal/recovery"
+	"github.com/GoreeCloud/backup/internal/retention"
 )
 
 func check(t *testing.T, err error) {
@@ -270,6 +273,110 @@ func TestFailuresAreExplainedPrivately(t *testing.T) {
 	b.expect(OK, "", "run")
 }
 
+func TestPrune(t *testing.T) {
+	b := needsKopia(t)
+	b.expect(OK, "", "create")
+	b.expect(Declined, "no retention section", "prune")
+	b.c.Retention = &retention.Policy{Latest: 2, Daily: 1}
+	b.save()
+	b.expect(Declined, "no good backup is known", "prune")
+	contents := func(text string) { check(t, os.WriteFile(filepath.Join(b.c.Source, "second"), []byte(text), 0o640)) }
+	records := func() []string {
+		t.Helper()
+		b.expect(OK, "", "list")
+		var ids []string
+		for line := range strings.Lines(b.out.String()) {
+			ids = append(ids, strings.Fields(line)[0])
+		}
+		return ids
+	}
+	code := func() string {
+		t.Helper()
+		b.expect(OK, "Nothing was removed. This cannot be undone.", "prune")
+		fields := strings.Fields(b.out.String())
+		return fields[len(fields)-1]
+	}
+	contents("one")
+	b.expect(OK, "", "run")
+	b.expect(OK, "Nothing to remove", "prune")
+	for _, text := range []string{"two", "three", "four"} {
+		contents(text)
+		b.expect(OK, "", "run")
+	}
+	before := records()
+	old := code()
+	if !strings.Contains(b.out.String(), "Would remove 2:") {
+		t.Fatalf("plan: %s", b.out.String())
+	}
+	b.expect(Declined, "code does not match", "prune", "--confirm", "000000000000")
+	contents("five")
+	b.expect(OK, "", "run")
+	b.expect(Declined, "code does not match", "prune", "--confirm", old)
+	if now := records(); len(now) != 5 || !slices.Equal(now[1:], before) {
+		t.Fatalf("a refused removal changed something: %v", now)
+	}
+
+	// The drive must be right for this too.
+	fresh := code()
+	b.see = func(_ string, o *recovery.DestinationObservation) error { o.Writable = false; return nil }
+	b.expect(Declined, "not on the enrolled drive", "prune", "--confirm", fresh)
+	b.see = nil
+	kept := records()[:2]
+	b.expect(OK, "Removed 3 old backups and 0 leftovers. Kept 2.", "prune", "--confirm", fresh)
+	if now := records(); !slices.Equal(now, kept) {
+		t.Fatalf("left %v, want %v", now, kept)
+	}
+	b.expect(OK, "OK", "status")
+	for i, text := range []string{"five", "four"} {
+		target := filepath.Join(t.TempDir(), "restored")
+		b.expect(OK, "Restored and checked", "recover", "--record", kept[i], "--target", target)
+		if got, err := os.ReadFile(filepath.Join(target, "second")); err != nil || string(got) != text {
+			t.Fatalf("backup %d holds %q: %v", i, got, err)
+		}
+	}
+	packs := func() map[string]time.Time {
+		t.Helper()
+		found := map[string]time.Time{}
+		check(t, filepath.WalkDir(filepath.Join(b.c.Repository, "p"), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			info, err := d.Info()
+			found[path] = info.ModTime()
+			return err
+		}))
+		return found
+	}
+	earlier := packs()
+	contents("six")
+	b.expect(OK, "", "run") // Backups go on as before.
+
+	// Damage the files of the newest backup, but not its record. The older
+	// backups are now all that is left.
+	fresh = code()
+	var first string
+	all := packs()
+	for path, at := range all {
+		if _, ok := earlier[path]; !ok && (first == "" || at.Before(all[first])) {
+			first = path
+		}
+	}
+	text, err := os.ReadFile(first)
+	check(t, err)
+	for i := range text {
+		text[i] ^= 1
+	}
+	check(t, errors.Join(os.Chmod(first, 0o600), os.WriteFile(first, text, 0o600)))
+	check(t, os.RemoveAll(filepath.Join(b.c.Cache, "kopia")))
+	b.expect(Problem, "nothing was removed", "prune", "--confirm", fresh)
+	e, err := kopia.Open(t.Context(), b.c.kopia(true))
+	check(t, err)
+	defer e.Close()
+	if found, err := e.Snapshots(t.Context()); err != nil || len(found) != 6 {
+		t.Fatalf("%d snapshots left of 6: %v", len(found), err)
+	}
+}
+
 func TestStatus(t *testing.T) {
 	b := newBench(t)
 	check(t, os.MkdirAll(b.c.State, 0o700))
@@ -315,6 +422,7 @@ func TestSettingsAndArguments(t *testing.T) {
 		"source in repository":    func(c *Config) { c.Source = c.Repository + "/x" },
 		"state in source":         func(c *Config) { c.State = c.Source + "/state" },
 		"no drive":                func(c *Config) { c.Drive = drive.Enrollment{} },
+		"keeps too little":        func(c *Config) { c.Retention = &retention.Policy{Latest: 1} },
 		"no time limit":           func(c *Config) { c.MaxSeconds = 0 },
 		"accepts colliding names": func(c *Config) { c.Accept = []fidelity.HazardKind{fidelity.NameEncoding} },
 	} {
