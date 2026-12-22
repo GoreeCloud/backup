@@ -1,8 +1,8 @@
 # Kopia repositories
 
-Internal document revision: rev.1. Last edited: 2026-12-22T11:36:45+00:00.
+Internal document revision: rev.2. Last edited: 2026-12-22T12:18:57+00:00.
 
-`internal/kopia` (Linux x64) lets a [backup job](JOBS.md) use a lasting Kopia repository. It is a library, tested with synthetic data only. There is no command, service or schedule, and no real repository uses it yet.
+`internal/kopia` (Linux x64) lets a [backup job](JOBS.md) use a lasting Kopia repository. It is a library, tested with synthetic data only. [gc-backup](COMMAND.md) is a development command that uses it. There is no service or schedule, and no real repository uses it yet.
 
 ## Why Kopia's defaults are not enough
 
@@ -21,6 +21,7 @@ Clearing the ignore setting does not help: Kopia then falls back to its built-in
 - **Every file is read.** A change that kept the same size and time is still backed up.
 - **Only the reviewed program.** The program file is checked by SHA-256 and that same open file is run. Replacing or changing it during a run stops the run.
 - **Private passphrase.** It is never in the command line, the repository settings, the cache or an error. Kopia receives it through its environment, which other accounts cannot read. `PassphraseFile` accepts only a file that nobody else can access.
+- **Its own cache folder.** Kopia deletes its whole cache folder after a wrong passphrase. It gets a subfolder of its own, so other files are safe and the next run still works.
 - **One at a time.** A lock in the state folder stops a second run on the same computer. It is released even after a crash.
 - **No deletion.** The adapter has no way to remove a snapshot, and reports an error if an earlier one disappears during a backup.
 

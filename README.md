@@ -1,6 +1,6 @@
 # GoreeCloud Backup
 
-Internal document revision: rev.3. Last edited: 2026-12-14T17:42:10+00:00.
+Internal document revision: rev.4. Last edited: 2026-12-22T12:18:57+00:00.
 
 **Protect what matters. Recover on your terms.**
 
@@ -15,3 +15,5 @@ See [features](docs/FEATURES.md), [roadmap](docs/ROADMAP.md), [objectives](docs/
 An opt-in isolated Kopia qualification drill is documented in [testing](docs/TESTING.md).
 
 Native Go now includes an opt-in, synthetic-only Kopia qualification adapter. It does not accept operator repositories, production credentials or storage paths. See [testing](docs/TESTING.md).
+
+A development version of the `gc-backup` command can make and restore encrypted backups on a USB drive. It has been tested only with made-up files. See [the command](docs/COMMAND.md).

@@ -1,6 +1,6 @@
 # Changelog
 
-Internal document revision: rev.11. Last edited: 2026-12-22T11:36:45+00:00.
+Internal document revision: rev.12. Last edited: 2026-12-22T12:18:57+00:00.
 Unreleased: clean-slate original documentation and offline recovery-evidence and storage eligibility reference rules. No engine import, release or deployment.
 
 Unreleased: opt-in RAM-backed synthetic Kopia backup, 100% content verification, wrong-password rejection and byte-identical restore; no operational integration.
@@ -24,3 +24,5 @@ Unreleased: identification of enrolled USB backup drives from kernel and hardwar
 Unreleased: signed, one-time confirmation of a backup drive by the computer that holds it, for computers that reach it through a network folder, including folders that show old contents.
 
 Unreleased: Kopia repository adapter for backup jobs, with safe settings enforced, reviewed program only, private passphrase handling and no deletion. Backup jobs now fail if a snapshot holds less than the source; before this, files left out by an engine's ignore rules were noticed only during recovery.
+
+Unreleased: development version of the `gc-backup` command, including recovery after the computer is lost. A wrong passphrase no longer breaks later runs or endangers other files beside Kopia's cache.

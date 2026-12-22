@@ -1,8 +1,8 @@
 # Backup job contract
 
-Internal document revision: rev.4. Last edited: 2026-12-22T11:36:45+00:00.
+Internal document revision: rev.5. Last edited: 2026-12-22T12:18:57+00:00.
 
-`internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. It is a library: there is no scheduler, command or service yet. The engine adapter is described in [Kopia repositories](KOPIA.md).
+`internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. It is a library: there is no scheduler or service yet. [gc-backup](COMMAND.md) is a development command that uses it. The engine adapter is described in [Kopia repositories](KOPIA.md).
 
 ## A backup succeeds only if
 

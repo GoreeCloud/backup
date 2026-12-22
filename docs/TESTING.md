@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.11. Last edited: 2026-12-22T11:36:45+00:00.
+Internal document revision: rev.12. Last edited: 2026-12-22T12:18:57+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -72,3 +72,9 @@ Observed December 22, 2026 between two Linux computers, through an SFTP network 
 With `GC_TEST_KOPIA_BINARY` set, `go test ./internal/kopia` runs the adapter with the real pinned Kopia binary and synthetic files. It takes one to two minutes. It covers a full job and a recovery by another client, files that Kopia leaves out by default, 13 backups in a row with none removed, a change that keeps the same size and time, unsafe settings of 12 kinds, damaged data, the lock, crash leftovers, passphrase privacy, and a replaced program.
 
 It replaces the earlier in-memory adapter that `./internal/engine` used to run the job contract. The engine qualification drill is unchanged.
+
+## The gc-backup command
+
+With `GC_TEST_KOPIA_BINARY` set, `go test ./internal/app` runs the whole command with made-up files: create, run, status, list, recover, recovery on another computer from a read-only drive, and every refusal. The USB drive is simulated.
+
+Observed December 22, 2026 on one Linux computer with a real USB drive, a scratch folder and made-up files: the drive was identified and an internal folder refused; a backup was made and restored with identical content; it was found and restored again with a new state folder; a run with the drive missing was refused and wrote nothing; and a run stopped part way was reported, after which the next one succeeded.

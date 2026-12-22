@@ -348,6 +348,22 @@ func TestOneAtATimeAndCleanUp(t *testing.T) {
 	check(t, open(t, s).Close()) // The lock was released.
 }
 
+func TestInstantaneousLookDoesNotStopABackup(t *testing.T) {
+	s, _ := created(t)
+	if Busy(s.State) {
+		t.Fatal("busy without a connection")
+	}
+	lock, err := os.Open(filepath.Join(s.State, "lock"))
+	check(t, err)
+	check(t, syscall.Flock(int(lock.Fd()), syscall.LOCK_SH)) // As Busy does.
+	time.AfterFunc(120*time.Millisecond, func() { lock.Close() })
+	e := open(t, s)
+	if !Busy(s.State) {
+		t.Fatal("open connection not noticed")
+	}
+	check(t, e.Close())
+}
+
 func TestPassphraseStaysPrivate(t *testing.T) {
 	s, _ := created(t)
 	e := open(t, s)
@@ -380,10 +396,17 @@ func TestPassphraseStaysPrivate(t *testing.T) {
 	}
 	check(t, e.Close())
 
+	writeAll(t, s.Cache, map[string]string{"unrelated": "keep"})
+	right := s.Passphrase
 	s.Passphrase = func() (string, error) { return phrase + "!", nil }
 	if _, err := Open(t.Context(), s); !errors.Is(err, ErrFailed) {
 		t.Fatalf("wrong passphrase: %v", err)
 	}
+	if _, err := os.Stat(filepath.Join(s.Cache, "unrelated")); err != nil {
+		t.Fatalf("a wrong passphrase removed other files: %v", err)
+	}
+	s.Passphrase = right
+	check(t, open(t, s).Close()) // One mistake must not break later runs.
 	for name, bad := range map[string]string{"short": "too short", "two lines": phrase + "\nmore", "empty": ""} {
 		s.Passphrase = func() (string, error) { return bad, nil }
 		if _, err := Open(t.Context(), s); err == nil || errors.Is(err, ErrFailed) {

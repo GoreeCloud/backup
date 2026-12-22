@@ -155,7 +155,9 @@ func Open(ctx context.Context, s Settings) (*Engine, error) {
 	}
 	arguments := append([]string{"repository", "connect", "filesystem"}, e.connection()...)
 	if s.ReadOnly {
-		arguments = append(arguments, "--readonly")
+		// Recovery may keep its cache in memory, so keep it small.
+		arguments = append(arguments, "--readonly", "--content-cache-size-mb=100", "--content-cache-size-limit-mb=200",
+			"--metadata-cache-size-mb=100", "--metadata-cache-size-limit-mb=200")
 	}
 	if _, err = e.run(ctx, arguments...); err == nil {
 		err = e.checkSettings(ctx)
@@ -187,11 +189,19 @@ func prepare(s Settings) (_ *Engine, err error) {
 	if e.lock, err = os.OpenFile(filepath.Join(s.State, "lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600); err != nil {
 		return nil, err
 	}
-	if err := syscall.Flock(int(e.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
+	// Busy holds the lock for an instant, so one refusal is not enough.
+	for tries := 0; ; tries++ {
+		err := syscall.Flock(int(e.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, err
+		}
+		if tries == 10 {
 			return nil, ErrBusy
 		}
-		return nil, err
+		time.Sleep(50 * time.Millisecond)
 	}
 	// With the lock held, older connections can only be left over from a crash.
 	old, err := filepath.Glob(filepath.Join(s.State, clientPrefix+"*"))
@@ -206,6 +216,14 @@ func prepare(s Settings) (_ *Engine, err error) {
 	if e.client, err = os.MkdirTemp(s.State, clientPrefix); err != nil {
 		return nil, err
 	}
+	// Kopia deletes its whole cache folder after a wrong passphrase. Give it one
+	// of its own, so that nothing else can be lost and the next run still works.
+	if err := os.Mkdir(e.cache(), 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	if info, err := os.Lstat(e.cache()); err != nil || !info.IsDir() || !private(info) {
+		return nil, errors.New("Kopia's part of the cache is not a private folder")
+	}
 	if err := e.checkBinary(); err != nil {
 		return nil, err
 	}
@@ -216,6 +234,16 @@ func prepare(s Settings) (_ *Engine, err error) {
 		return nil, fmt.Errorf("passphrase must be one line of at least %d characters", minPassphrase)
 	}
 	return e, nil
+}
+
+// Busy reports whether a connection that uses this state folder is open.
+func Busy(state string) bool {
+	f, err := os.OpenFile(filepath.Join(state, "lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
 }
 
 func (e *Engine) checkBinary() error {
@@ -237,8 +265,10 @@ func (e *Engine) checkBinary() error {
 	return nil
 }
 
+func (e *Engine) cache() string { return filepath.Join(e.settings.Cache, "kopia") }
+
 func (e *Engine) connection() []string {
-	return []string{"--path=" + e.settings.Repository, "--no-persist-credentials", "--cache-directory=" + e.settings.Cache,
+	return []string{"--path=" + e.settings.Repository, "--no-persist-credentials", "--cache-directory=" + e.cache(),
 		"--override-hostname=" + e.settings.Computer, "--override-username=goreecloud"}
 }
 
@@ -394,8 +424,10 @@ func (e *Engine) RepositoryID(ctx context.Context) (string, error) {
 }
 
 type snapshot struct {
-	ID         string `json:"id"`
-	Incomplete string `json:"incompleteReason"`
+	ID         string            `json:"id"`
+	Incomplete string            `json:"incompleteReason"`
+	Start      time.Time         `json:"startTime"`
+	Tags       map[string]string `json:"tags"`
 	Stats      struct {
 		Errors  int `json:"errorCount"`
 		Ignored int `json:"ignoredErrorCount"`
@@ -464,6 +496,25 @@ func (e *Engine) BackUp(ctx context.Context, folder, runID string) (job.Stored, 
 		return stored, errors.New("an earlier backup disappeared")
 	}
 	return stored, nil
+}
+
+// Newest returns the last snapshot of each run, newest run first. In a finished
+// run that is its record. job.Runner.Describe tells whether it really is.
+func (e *Engine) Newest(ctx context.Context) ([]string, error) {
+	all, err := e.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(all, func(a, b snapshot) int { return b.Start.Compare(a.Start) })
+	seen := map[string]bool{}
+	var ids []string
+	for _, s := range all {
+		if run := s.Tags["tag:run"]; run != "" && !seen[run] && opaque.MatchString(s.ID) {
+			seen[run] = true
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids, nil
 }
 
 // Verify reads back all data of the given snapshots.
