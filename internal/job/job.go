@@ -28,13 +28,24 @@ type Engine interface {
 	Revision() string
 	// RepositoryID reads the identity from the repository itself, every time.
 	RepositoryID(ctx context.Context) (string, error)
-	// BackUp stores folder and returns the new snapshot's identifier. It must
-	// fail, not warn, if any part it supports cannot be read or stored.
-	BackUp(ctx context.Context, folder, runID string) (string, error)
+	// BackUp stores folder and reports what the new snapshot really contains, as
+	// recorded in the snapshot itself. It must fail, not warn, if any part it
+	// supports cannot be read or stored. If it fails after making a snapshot, it
+	// still returns the identifier.
+	BackUp(ctx context.Context, folder, runID string) (Stored, error)
 	// Verify reads back and checks all data of the given snapshots.
 	Verify(ctx context.Context, snapshots ...string) error
 	// Restore writes a snapshot to target, which does not exist yet.
 	Restore(ctx context.Context, snapshot, target string) error
+}
+
+// Stored describes the contents of one snapshot. Folders includes the top one.
+type Stored struct {
+	ID      string
+	Files   int
+	Bytes   int64
+	Folders int
+	Links   int
 }
 
 // Observer reports what is really attached at the destination right now. It must
@@ -118,6 +129,7 @@ const (
 	LossNotAccepted    Reason = "loss-not-accepted"
 	SourceChanged      Reason = "source-changed"
 	EngineFailed       Reason = "engine-failed"
+	IncompleteBackup   Reason = "incomplete-backup" // The engine left something out.
 	VerificationFailed Reason = "verification-failed"
 	TimedOut           Reason = "timed-out"
 	Stopped            Reason = "stopped"

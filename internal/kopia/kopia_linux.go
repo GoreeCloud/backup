@@ -1,0 +1,489 @@
+// Package kopia lets a backup job use a lasting Kopia repository.
+//
+// It runs only the reviewed Kopia program, one user at a time, and refuses a
+// repository whose settings could leave files out, delete older backups or run
+// commands. Kopia's own defaults do the first two without reporting an error.
+//
+// It implements job.Engine and has no way to delete a snapshot.
+package kopia
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/GoreeCloud/backup/internal/job"
+)
+
+// The reviewed release: Kopia 0.23.1 for Linux x64.
+const (
+	Revision = "72ec08fd8edb86c67ed27099bf1b955e1f308ffa"
+	Digest   = "e306c3d48b47756912928738241baffe68d1a8a16ab804ab3fbabd725a61df7f"
+)
+
+const (
+	// keepEverything is far more snapshots than a repository will ever hold.
+	keepEverything = 1_000_000_000
+	// noIgnoreFile replaces .kopiaignore. Clearing that setting is not enough:
+	// Kopia then falls back to its built-in default and obeys .kopiaignore.
+	noIgnoreFile  = ".goreecloud-backup-ignores-nothing"
+	minPassphrase = 20
+	maxErrorText  = 16 << 10
+	errorFile     = "last-kopia-error.txt"
+	clientPrefix  = "client-"
+)
+
+var (
+	// ErrBusy means another process is using the same state folder.
+	ErrBusy = errors.New("another backup is using this repository")
+	// ErrUnsafeSettings means the repository could silently lose data.
+	ErrUnsafeSettings = errors.New("repository settings could leave out files, delete backups or run commands")
+	// ErrFailed means Kopia itself reported a failure. Its message may name
+	// private files, so it is only written to the private state folder.
+	ErrFailed = errors.New("Kopia reported a failure; see " + errorFile + " in the private state folder")
+
+	opaque = regexp.MustCompile("^[A-Za-z0-9]{1,128}$")
+	name   = regexp.MustCompile("^[a-z0-9][a-z0-9-]{0,62}$")
+)
+
+// Settings describe one computer's use of one repository.
+type Settings struct {
+	Binary     string // The reviewed Kopia program.
+	Repository string // An existing folder.
+	// State is an existing private folder for the lock, temporary settings and
+	// the last error. It holds no backed-up files and no passphrase.
+	State string
+	// Cache is an existing private folder. It may hold parts of the backup, in
+	// encrypted form, so it must be somewhere backups are allowed.
+	Cache string
+	// Computer names this client inside the repository. Keep it the same.
+	Computer string
+	// Passphrase is called once. See PassphraseFile.
+	Passphrase func() (string, error)
+	// ReadOnly is for recovery. It cannot change the repository.
+	ReadOnly bool
+}
+
+// PassphraseFile reads a passphrase from a file that only its owner can access.
+func PassphraseFile(path string) func() (string, error) {
+	return func() (string, error) {
+		f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return "", errors.New("passphrase file cannot be opened")
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || !private(info) {
+			return "", errors.New("passphrase file is not private")
+		}
+		b, err := io.ReadAll(io.LimitReader(f, 4097))
+		if err != nil || len(b) > 4096 {
+			return "", errors.New("passphrase file cannot be read")
+		}
+		return strings.TrimSuffix(string(b), "\n"), nil
+	}
+}
+
+func private(info os.FileInfo) bool {
+	raw, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(raw.Uid) == os.Geteuid() && info.Mode().Perm()&0o077 == 0
+}
+
+// Engine is an open connection. Close it to release the lock.
+type Engine struct {
+	settings   Settings
+	passphrase string
+	binary     *os.File
+	reviewed   syscall.Stat_t // The program file as it was when it was checked.
+	lock       *os.File
+	client     string // Temporary folder with this connection's settings.
+}
+
+var _ job.Engine = (*Engine)(nil)
+
+// Create makes an encrypted repository in an empty folder, with safe settings.
+// Without the passphrase the backups in it are lost for good.
+func Create(ctx context.Context, s Settings) (id string, _ error) {
+	if s.ReadOnly {
+		return "", errors.New("a read-only connection cannot create a repository")
+	}
+	e, err := prepare(s)
+	if err != nil {
+		return "", err
+	}
+	defer e.Close()
+	entries, err := os.ReadDir(s.Repository)
+	if err != nil {
+		return "", err
+	}
+	if len(entries) != 0 {
+		return "", errors.New("repository folder is not empty; nothing was changed")
+	}
+	if _, err := e.run(ctx, append([]string{"repository", "create", "filesystem"}, e.connection()...)...); err != nil {
+		return "", err
+	}
+	if _, err := e.run(ctx, "policy", "set", "--global",
+		fmt.Sprintf("--keep-latest=%d", keepEverything), "--keep-hourly=0", "--keep-daily=0", "--keep-weekly=0", "--keep-monthly=0", "--keep-annual=0",
+		"--ignore-identical-snapshots=false", "--clear-ignore", "--remove-dot-ignore=.kopiaignore", "--add-dot-ignore="+noIgnoreFile, "--ignore-cache-dirs=false", "--one-file-system=false",
+		"--ignore-file-errors=false", "--ignore-dir-errors=false", "--compression=zstd"); err != nil {
+		return "", err
+	}
+	if err := e.checkSettings(ctx); err != nil {
+		return "", err
+	}
+	return e.RepositoryID(ctx)
+}
+
+// Open connects to an existing repository and checks its settings.
+func Open(ctx context.Context, s Settings) (*Engine, error) {
+	e, err := prepare(s)
+	if err != nil {
+		return nil, err
+	}
+	arguments := append([]string{"repository", "connect", "filesystem"}, e.connection()...)
+	if s.ReadOnly {
+		arguments = append(arguments, "--readonly")
+	}
+	if _, err = e.run(ctx, arguments...); err == nil {
+		err = e.checkSettings(ctx)
+	}
+	if err != nil {
+		e.Close()
+		return nil, err
+	}
+	return e, nil
+}
+
+// prepare checks everything that does not need the repository.
+func prepare(s Settings) (_ *Engine, err error) {
+	if !name.MatchString(s.Computer) || s.Passphrase == nil {
+		return nil, errors.New("computer name and passphrase source are required")
+	}
+	for _, folder := range []string{s.Repository, s.State, s.Cache} {
+		info, err := os.Lstat(folder)
+		if err != nil || !filepath.IsAbs(folder) || !info.IsDir() || !private(info) {
+			return nil, errors.New("repository, state and cache must be existing private folders")
+		}
+	}
+	e := &Engine{settings: s}
+	defer func() {
+		if err != nil {
+			e.Close()
+		}
+	}()
+	if e.lock, err = os.OpenFile(filepath.Join(s.State, "lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600); err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(e.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrBusy
+		}
+		return nil, err
+	}
+	// With the lock held, older connections can only be left over from a crash.
+	old, err := filepath.Glob(filepath.Join(s.State, clientPrefix+"*"))
+	if err != nil {
+		return nil, err
+	}
+	for _, folder := range old {
+		if err := os.RemoveAll(folder); err != nil {
+			return nil, err
+		}
+	}
+	if e.client, err = os.MkdirTemp(s.State, clientPrefix); err != nil {
+		return nil, err
+	}
+	if err := e.checkBinary(); err != nil {
+		return nil, err
+	}
+	if e.passphrase, err = s.Passphrase(); err != nil {
+		return nil, err
+	}
+	if len(e.passphrase) < minPassphrase || strings.ContainsAny(e.passphrase, "\x00\r\n") {
+		return nil, fmt.Errorf("passphrase must be one line of at least %d characters", minPassphrase)
+	}
+	return e, nil
+}
+
+func (e *Engine) checkBinary() error {
+	f, err := os.OpenFile(e.settings.Binary, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	e.binary = f
+	if err := syscall.Fstat(int(f.Fd()), &e.reviewed); err != nil {
+		return err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return err
+	}
+	if hex.EncodeToString(h.Sum(nil)) != Digest {
+		return errors.New("this is not the reviewed Kopia program")
+	}
+	return nil
+}
+
+func (e *Engine) connection() []string {
+	return []string{"--path=" + e.settings.Repository, "--no-persist-credentials", "--cache-directory=" + e.settings.Cache,
+		"--override-hostname=" + e.settings.Computer, "--override-username=goreecloud"}
+}
+
+// Close releases the lock and removes this connection's temporary settings.
+func (e *Engine) Close() error {
+	var err error
+	if e.client != "" {
+		err = os.RemoveAll(e.client)
+	}
+	for _, f := range []*os.File{e.binary, e.lock} {
+		if f != nil {
+			f.Close() // Closing the lock file also releases it.
+		}
+	}
+	e.client, e.binary, e.lock, e.passphrase = "", nil, nil, ""
+	return err
+}
+
+// command starts the very file that was checked, not whatever is at its path
+// now. The passphrase goes through the environment, which other accounts cannot
+// read, and never through the arguments, which they can.
+func (e *Engine) command(ctx context.Context, arguments ...string) *exec.Cmd {
+	c := exec.CommandContext(ctx, "/proc/self/fd/3", append([]string{
+		"--config-file=" + filepath.Join(e.client, "repository.config"), "--no-use-keyring", "--disable-file-logging", "--no-progress"}, arguments...)...)
+	c.ExtraFiles = []*os.File{e.binary}
+	c.Dir = e.client
+	c.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + e.client, "XDG_CONFIG_HOME=" + e.client, "XDG_CACHE_HOME=" + e.client, "TMPDIR=" + e.client,
+		"KOPIA_CHECK_FOR_UPDATES=false", "KOPIA_PASSWORD=" + e.passphrase}
+	c.WaitDelay = 10 * time.Second
+	return c
+}
+
+func (e *Engine) run(ctx context.Context, arguments ...string) ([]byte, error) {
+	if e.binary == nil {
+		return nil, errors.New("repository connection is closed")
+	}
+	var now syscall.Stat_t
+	if err := syscall.Fstat(int(e.binary.Fd()), &now); err != nil {
+		return nil, err
+	}
+	if now.Size != e.reviewed.Size || now.Mtim != e.reviewed.Mtim || now.Ctim != e.reviewed.Ctim {
+		return nil, errors.New("the Kopia program changed after it was checked")
+	}
+	c := e.command(ctx, arguments...)
+	message := &tail{limit: maxErrorText}
+	c.Stderr = message
+	out, err := c.Output()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		text := strings.ReplaceAll(string(message.b), e.passphrase, "[hidden]")
+		e.saveError(text)
+		return nil, ErrFailed
+	}
+	return out, nil
+}
+
+// saveError keeps the last failure for the owner. It is best effort.
+func (e *Engine) saveError(text string) {
+	b := make([]byte, 8)
+	rand.Read(b)
+	temporary := filepath.Join(e.settings.State, errorFile+"."+hex.EncodeToString(b))
+	if os.WriteFile(temporary, []byte(text), 0o600) != nil || os.Rename(temporary, filepath.Join(e.settings.State, errorFile)) != nil {
+		os.Remove(temporary)
+	}
+}
+
+// tail keeps the end of a possibly endless message.
+type tail struct {
+	b     []byte
+	limit int
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if extra := len(t.b) - t.limit; extra > 0 {
+		t.b = append(t.b[:0], t.b[extra:]...)
+	}
+	return len(p), nil
+}
+
+type policy struct {
+	Target struct {
+		Host string `json:"host"`
+		User string `json:"userName"`
+		Path string `json:"path"`
+	} `json:"target"`
+	Retention struct {
+		KeepLatest      int  `json:"keepLatest"`
+		IgnoreIdentical bool `json:"ignoreIdenticalSnapshots"`
+	} `json:"retention"`
+	Files  map[string]json.RawMessage `json:"files"`
+	Errors struct {
+		IgnoreFiles   bool `json:"ignoreFileErrors"`
+		IgnoreFolders bool `json:"ignoreDirectoryErrors"`
+	} `json:"errorHandling"`
+	Actions map[string]json.RawMessage `json:"actions"`
+}
+
+func (p policy) safe() bool {
+	if p.Target.Host != "" || p.Target.User != "" || p.Target.Path != "" { // Would override the global one.
+		return false
+	}
+	if p.Retention.KeepLatest < keepEverything || p.Retention.IgnoreIdentical || p.Errors.IgnoreFiles || p.Errors.IgnoreFolders || len(p.Actions) != 0 {
+		return false
+	}
+	// Both must be stated: without them, Kopia leaves files out by default.
+	var ignoreFiles []string
+	if string(p.Files["ignoreCacheDirs"]) != "false" || json.Unmarshal(p.Files["ignoreDotFiles"], &ignoreFiles) != nil || !slices.Equal(ignoreFiles, []string{noIgnoreFile}) {
+		return false
+	}
+	for setting, value := range p.Files {
+		if setting == "ignoreDotFiles" {
+			continue
+		}
+		if v := string(value); v != "false" && v != "null" && v != "[]" && v != "0" {
+			return false // Every other setting here exists to leave files out.
+		}
+	}
+	return true
+}
+
+func (e *Engine) checkSettings(ctx context.Context) error {
+	b, err := e.run(ctx, "policy", "list", "--json")
+	if err != nil {
+		return err
+	}
+	var found []policy
+	if err := json.Unmarshal(b, &found); err != nil {
+		return errors.New("repository settings cannot be read")
+	}
+	if len(found) != 1 || !found[0].safe() {
+		return ErrUnsafeSettings
+	}
+	return nil
+}
+
+func (e *Engine) Revision() string { return Revision }
+
+func (e *Engine) RepositoryID(ctx context.Context) (string, error) {
+	b, err := e.run(ctx, "repository", "status", "--json")
+	if err != nil {
+		return "", err
+	}
+	var status struct {
+		ID string `json:"uniqueIDHex"`
+	}
+	if err := json.Unmarshal(b, &status); err != nil || !opaque.MatchString(status.ID) {
+		return "", errors.New("repository identity unavailable")
+	}
+	return status.ID, nil
+}
+
+type snapshot struct {
+	ID         string `json:"id"`
+	Incomplete string `json:"incompleteReason"`
+	Stats      struct {
+		Errors  int `json:"errorCount"`
+		Ignored int `json:"ignoredErrorCount"`
+	} `json:"stats"`
+	Root struct {
+		Summary struct {
+			Size    int64 `json:"size"`
+			Files   int   `json:"files"`
+			Links   int   `json:"symlinks"`
+			Folders int   `json:"dirs"`
+			Failed  int   `json:"numFailed"`
+		} `json:"summ"`
+	} `json:"rootEntry"`
+}
+
+func (e *Engine) list(ctx context.Context) ([]snapshot, error) {
+	b, err := e.run(ctx, "snapshot", "list", "--all", "--incomplete", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var found []snapshot
+	if err := json.Unmarshal(b, &found); err != nil {
+		return nil, errors.New("snapshot list cannot be read")
+	}
+	return found, nil
+}
+
+// BackUp checks the settings again, because another computer may have changed
+// them. It reads every file, so a change that kept the size and time is seen. The
+// new snapshot is found by comparing the list before and after.
+func (e *Engine) BackUp(ctx context.Context, folder, runID string) (job.Stored, error) {
+	var none job.Stored
+	if e.settings.ReadOnly {
+		return none, errors.New("this connection is read-only")
+	}
+	if !opaque.MatchString(runID) || !filepath.IsAbs(folder) {
+		return none, errors.New("invalid backup request")
+	}
+	if err := e.checkSettings(ctx); err != nil {
+		return none, err
+	}
+	before, err := e.list(ctx)
+	if err != nil {
+		return none, err
+	}
+	if _, err := e.run(ctx, "snapshot", "create", folder, "--tags=run:"+runID, "--fail-fast", "--force-hash=100"); err != nil {
+		return none, err
+	}
+	after, err := e.list(ctx)
+	if err != nil {
+		return none, err
+	}
+	known := func(list []snapshot, s snapshot) bool {
+		return slices.ContainsFunc(list, func(o snapshot) bool { return o.ID == s.ID })
+	}
+	added := slices.DeleteFunc(slices.Clone(after), func(s snapshot) bool { return known(before, s) })
+	if len(added) != 1 || !opaque.MatchString(added[0].ID) {
+		return none, errors.New("new snapshot not identified")
+	}
+	s := added[0]
+	stored := job.Stored{ID: s.ID, Files: s.Root.Summary.Files, Bytes: s.Root.Summary.Size, Folders: s.Root.Summary.Folders, Links: s.Root.Summary.Links}
+	if s.Incomplete != "" || s.Stats.Errors != 0 || s.Stats.Ignored != 0 || s.Root.Summary.Failed != 0 {
+		return stored, errors.New("snapshot is incomplete")
+	}
+	if slices.ContainsFunc(before, func(old snapshot) bool { return !known(after, old) }) {
+		return stored, errors.New("an earlier backup disappeared")
+	}
+	return stored, nil
+}
+
+// Verify reads back all data of the given snapshots.
+func (e *Engine) Verify(ctx context.Context, snapshots ...string) error {
+	if len(snapshots) == 0 || slices.ContainsFunc(snapshots, func(id string) bool { return !opaque.MatchString(id) }) {
+		return errors.New("invalid snapshot identifier") // None would mean all.
+	}
+	_, err := e.run(ctx, append([]string{"snapshot", "verify", "--verify-files-percent=100"}, snapshots...)...)
+	return err
+}
+
+// Restore writes a snapshot to a folder that does not exist yet.
+func (e *Engine) Restore(ctx context.Context, id, target string) error {
+	if !opaque.MatchString(id) || !filepath.IsAbs(target) {
+		return errors.New("invalid restore request")
+	}
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("restore target already exists")
+	}
+	_, err := e.run(ctx, "snapshot", "restore", id, target, "--skip-owners",
+		"--no-overwrite-files", "--no-overwrite-directories", "--no-overwrite-symlinks")
+	return err
+}

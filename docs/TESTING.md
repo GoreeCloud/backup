@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.10. Last edited: 2026-12-22T10:05:01+00:00.
+Internal document revision: rev.11. Last edited: 2026-12-22T11:36:45+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -53,7 +53,7 @@ Not covered: power loss, a full or disconnected drive, damage to index files, in
 
 `go test -race ./internal/job` uses an engine that injects faults: wrong, missing or swapped drives, a replaced repository, unaccepted losses, a changing source, failed writes and checks, cancellation, time limits, and altered or mismatched backups. It needs `/dev/shm` and no backup engine.
 
-With `GC_TEST_KOPIA_BINARY` set, `./internal/engine` also runs the contract with the real pinned Kopia binary on a disposable in-memory fixture. It proves that an unaccepted loss is refused before anything is written, that a separate read-only client can recover using only the repository and the record snapshot, and that the verification call used by jobs notices altered data. The drive in that test is simulated.
+With `GC_TEST_KOPIA_BINARY` set, `./internal/kopia` also runs the contract with the real pinned Kopia binary. It proves that an unaccepted loss is refused before anything is written, that a separate read-only client can recover using only the repository and the record snapshot, and that the verification call used by jobs notices altered data. The drive in that test is simulated.
 
 ## Drive identification
 
@@ -66,3 +66,9 @@ Observed December 22, 2026 on two Linux computers: a USB drive was recognized; a
 `go test -race ./internal/vouch` needs no network. It covers old, forged, altered and misdirected answers, silence, files planted by the asking computer, and a network folder that keeps showing old contents.
 
 Observed December 22, 2026 between two Linux computers, through an SFTP network folder served by rclone 1.76.0 with its default folder memory: three checks in a row were confirmed in about 15 seconds each, on a link that was busy with other work, and an answer checked against a different key was rejected. The first version of this check failed there, because the answer stayed invisible. That is why each question now comes with several folders.
+
+## Kopia repositories
+
+With `GC_TEST_KOPIA_BINARY` set, `go test ./internal/kopia` runs the adapter with the real pinned Kopia binary and synthetic files. It takes one to two minutes. It covers a full job and a recovery by another client, files that Kopia leaves out by default, 13 backups in a row with none removed, a change that keeps the same size and time, unsafe settings of 12 kinds, damaged data, the lock, crash leftovers, passphrase privacy, and a replaced program.
+
+It replaces the earlier in-memory adapter that `./internal/engine` used to run the job contract. The engine qualification drill is unchanged.

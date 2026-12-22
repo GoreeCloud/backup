@@ -20,11 +20,15 @@ import (
 	"time"
 
 	"github.com/GoreeCloud/backup/internal/fidelity"
+	"github.com/GoreeCloud/backup/internal/kopia"
 	"github.com/GoreeCloud/backup/internal/recovery"
 )
 
-const KopiaRevision = "72ec08fd8edb86c67ed27099bf1b955e1f308ffa"
-const KopiaDigest = "e306c3d48b47756912928738241baffe68d1a8a16ab804ab3fbabd725a61df7f"
+// The reviewed Kopia release, shared with the adapter.
+const (
+	KopiaRevision = kopia.Revision
+	KopiaDigest   = kopia.Digest
+)
 
 // Receipt describes one disposable qualification run. It says nothing about any
 // other repository, storage device or real backup.
