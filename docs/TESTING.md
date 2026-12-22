@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.6. Last edited: 2026-12-14T17:53:39+00:00.
+Internal document revision: rev.7. Last edited: 2026-12-22T08:45:23+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -10,10 +10,41 @@ Observed 2026-12-14: Kopia 0.23.1 pinned revision, one snapshot, 3 files/4121 by
 
 Native Go domain tests: `go test -race -cover ./...` (requires cgo and a compatible C compiler); `go vet ./...`; `gofmt -l internal/recovery` must be empty. The module pins minimum Go 1.26.10; CI uses that exact version. No external Go dependencies.
 
-Native adapter: set GC_TEST_KOPIA_BINARY to the verified Linux x64 executable and run `go test -count=1 -v ./internal/engine`. Requires executable tmpfs and findmnt. CI fetches the exact release archive, checks archive and executable hashes, and runs the integration test with race detection. Without the explicit binary the local integration test skips. VPS Go 1.27.5 native integration passed: 3 files, 4125 bytes, wrong password rejected, separate read-only recovery. No existing repository is accessed. Full metadata, corruption and interruption qualification remain outstanding.
+Native adapter: set GC_TEST_KOPIA_BINARY to the verified Linux x64 executable and run `go test -count=1 -v ./internal/engine`. Requires executable tmpfs and findmnt. CI fetches the exact release archive, checks archive and executable hashes, and runs the integration test with race detection. Without the explicit binary the local integration test skips. VPS Go 1.27.5 native integration passed: 3 files, 4125 bytes, wrong password rejected, separate read-only recovery. No existing repository is accessed. Later sections cover corruption and interruption.
 
-Extended native fixture: three files (4125 bytes), three directories including an empty directory, varied permission modes, deterministic modification times, and exact tree membership. A separately configured read-only reconnect rejects the deliberately invalid format of the newly created disposable repository; no existing repository is modified. Pre-start cancellation must return no receipt and context.Canceled. This is format rejection, not arbitrary content corruption or in-flight cancellation qualification.
+Extended native fixture: four files (4145 bytes) and two symlinks, three folders including the root and an empty one, extended attributes on two files and one folder, varied permission modes, deterministic modification times, and exact tree membership. A separately configured read-only reconnect rejects the deliberately invalid format of the newly created disposable repository; no existing repository is modified. Pre-start cancellation must return no receipt and context.Canceled. This is format rejection, not arbitrary content corruption or in-flight cancellation qualification.
 
 Recovery Passport domain tests cover valid detached signatures, tampering, incorrect and invalid keys, missing signature, wrong repository/snapshot, future and stale evidence, failed restores, oversized documents, malformed and noncanonical JSON, duplicate/unknown fields and unsupported versions. Tests generate ephemeral keys only. A verified signature authenticates an assertion, not the truth of a recovery result.
 
 Secondary qualification: `python3 tools/secondary_engine_drill.py restic /path/to/pinned/restic` and equivalent rclone command. Linux executable tmpfs, pinned executable hashes, generated synthetic-only fixture and credentials, no existing storage or remotes accepted. Restic VPS and Rclone Home Server each restored/copied 3 files and 4122 bytes. CI exercises the pinned artifacts. Independent physical storage, real remote transfer, complete metadata and production operation are unqualified.
+
+## What Kopia does not keep
+
+Measured on December 22, 2026 with the pinned Kopia 0.23.1 binary, synthetic files and Linux tmpfs. Kopia reported success with zero errors in every case.
+
+| In the source | After a Kopia restore |
+| --- | --- |
+| Extended attributes (`user.*`) | Gone |
+| POSIX access lists | Gone. The file mode then grants the owning group whatever the access list's mask allowed, so access can become wider than before |
+| File name that is not valid UTF-8 | Renamed: the invalid bytes become a replacement character. Two files whose names differ only in those bytes came back as one, so one was lost |
+| Hard links | Separate copies |
+| Named pipe | Not saved |
+
+File content, permission bits, set-ID and sticky bits, modification times of files and folders, empty folders and symlink targets were kept. Symlink modification times were rounded to microseconds and are not compared.
+
+`internal/fidelity` deals with this for any engine. It records a tree on its own before a backup, lists entries an engine may be unable to keep, puts attributes and access lists back after a restore, and then compares every entry. It cannot repair names, hard links or named pipes: `Hazards` reports those, and a future backup job must refuse them or handle them explicitly. File ownership is not recorded. The tree must not change while it is being recorded; a detected change is an error.
+
+Run: `go test -race ./internal/fidelity`. No engine is needed. Linux only.
+
+## Damage and interruption
+
+The Kopia drill (`GC_TEST_KOPIA_BINARY`, see above) now also proves that:
+
+- a backup killed after part of its data was written leaves no snapshot, the earlier snapshot still verifies in full, and a retry works;
+- with data files removed, both verification and restore fail, and both work again once the files are back;
+- with data files altered, both verification and restore fail;
+- after the attribute repair, no difference from the independent record remains.
+
+Each damage check uses a client with an empty cache, so a cached copy cannot hide the damage. The upload is slowed for the interruption test so that it cannot finish first.
+
+Not covered: power loss, a full or disconnected drive, damage to index files, interruption during maintenance or deletion, large trees, and real storage.
