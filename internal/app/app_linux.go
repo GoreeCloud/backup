@@ -20,6 +20,7 @@ import (
 	"github.com/GoreeCloud/backup/internal/job"
 	"github.com/GoreeCloud/backup/internal/kopia"
 	"github.com/GoreeCloud/backup/internal/recovery"
+	"github.com/GoreeCloud/backup/internal/retention"
 	"github.com/GoreeCloud/backup/internal/strictjson"
 )
 
@@ -40,6 +41,9 @@ const usage = `gc-backup: encrypted backups to an enrolled external drive (devel
   gc-backup list     --config FILE [--limit 20]    list finished backups in the repository
   gc-backup recover  --config FILE --target FOLDER [--record ID]
                                                    restore into a new folder
+  gc-backup prune    --config FILE [--confirm CODE]
+                                                   show which old backups would be
+                                                   removed; with the code, remove them
 
 After losing the computer, "list" and "recover" work with a new settings file,
 the drive and the passphrase. Add --repository-id, which "create" printed.
@@ -60,6 +64,8 @@ type Config struct {
 	Attempts       int                   `json:"attempts"`
 	Accept         []fidelity.HazardKind `json:"accept"`
 	Drive          drive.Enrollment      `json:"drive"`
+	// Retention is optional. Without it, no backup can be removed.
+	Retention *retention.Policy `json:"retention,omitempty"`
 }
 
 func loadConfig(path string) (Config, error) {
@@ -99,6 +105,11 @@ func loadConfig(path string) (Config, error) {
 	}
 	if err := c.Drive.Validate(); err != nil {
 		return c, fmt.Errorf("drive: %w", err)
+	}
+	if c.Retention != nil {
+		if err := c.Retention.Validate(); err != nil {
+			return c, fmt.Errorf("retention: %w", err)
+		}
 	}
 	return c, c.spec("placeholder").Validate()
 }
@@ -143,10 +154,11 @@ func (a *App) Run(ctx context.Context, arguments []string) int {
 	f.SetOutput(io.Discard)
 	config := f.String("config", "", "")
 	folder, name := f.String("folder", "", ""), f.String("name", "", "")
+	confirm := f.String("confirm", "", "")
 	target, record, repositoryID := f.String("target", "", ""), f.String("record", "", ""), f.String("repository-id", "", "")
 	maxAge, limit := f.Duration("max-age", 26*time.Hour, ""), f.Int("limit", 20, "")
 	allowed := map[string][]string{"identify": {"folder", "name"}, "create": {"config"}, "run": {"config"}, "status": {"config", "max-age"},
-		"list": {"config", "limit", "repository-id"}, "recover": {"config", "target", "record", "repository-id"}}[arguments[0]]
+		"prune": {"config", "confirm"}, "list": {"config", "limit", "repository-id"}, "recover": {"config", "target", "record", "repository-id"}}[arguments[0]]
 	bad := allowed == nil || f.Parse(arguments[1:]) != nil || f.NArg() != 0
 	f.Visit(func(x *flag.Flag) {
 		known := false
@@ -173,6 +185,8 @@ func (a *App) Run(ctx context.Context, arguments []string) int {
 		return a.run(ctx, c)
 	case "status":
 		return a.status(c, *maxAge)
+	case "prune":
+		return a.prune(ctx, c, *confirm)
 	case "list":
 		return a.list(ctx, c, *repositoryID, *limit)
 	default:
@@ -496,6 +510,94 @@ func (a *App) recover(ctx context.Context, c Config, given, record, target strin
 		fmt.Fprintf(a.Out, "Accepted when the backup was made: %d entries of kind %s were not kept as they were.\n", n, kind)
 	}
 	return OK
+}
+
+// prune shows what would be removed, or removes it when given the plan's code.
+func (a *App) prune(ctx context.Context, c Config, confirm string) int {
+	if c.Retention == nil {
+		return a.fail(Declined, errors.New("nothing was removed: the settings file has no retention section"))
+	}
+	var p pin
+	var last job.Result
+	if err := readJSON(c.State, pinFile, &p); err != nil {
+		return a.fail(Declined, errors.New("nothing was removed: no repository is known here"))
+	}
+	if err := readJSON(c.State, successFile, &last); err != nil {
+		return a.fail(Declined, errors.New("nothing was removed: no good backup is known here"))
+	}
+	r, e, _, done, err := a.reader(ctx, c, "")
+	if err != nil {
+		return a.fail(Problem, err)
+	}
+	finish := done
+	defer func() { finish() }()
+	scope := retention.Scope{RepositoryID: p.RepositoryID, JobID: c.JobID, Computer: c.Computer, Source: c.Source, LastGood: last.RecordSnapshot}
+	plan, err := retention.Make(ctx, e, func(ctx context.Context, id string) (job.RunInfo, error) { return r.Describe(ctx, p.RepositoryID, id) },
+		scope, *c.Retention, time.Now(), time.Local)
+	if err != nil {
+		return a.fail(Declined, err)
+	}
+	if confirm == "" {
+		a.show(plan)
+		return OK
+	}
+	if plan.Empty() {
+		fmt.Fprintln(a.Out, "Nothing to remove.")
+		return OK
+	}
+	if confirm != plan.Code {
+		return a.fail(Declined, errors.New("nothing was removed: the code does not match; look at the plan again"))
+	}
+	// Planning was read-only. Only now open a connection that can delete, and let
+	// Apply check that the repository is still the same.
+	finish()
+	finish = func() {}
+	if err := a.onDrive(ctx, c, true, c.Repository, c.Cache); err != nil {
+		return a.fail(Declined, err)
+	}
+	w, err := kopia.OpenRetention(ctx, c.kopia(false))
+	if err != nil {
+		return a.fail(Problem, err)
+	}
+	defer w.Close()
+	if real, err := w.RepositoryID(ctx); err != nil || real != p.RepositoryID {
+		return a.fail(Declined, errors.New("nothing was removed: this is not the expected repository"))
+	}
+	removed, err := retention.Apply(ctx, w, plan, confirm)
+	if err != nil {
+		return a.fail(Problem, err)
+	}
+	fmt.Fprintf(a.Out, "Removed %d old backups and %d leftovers. Kept %d.\n", len(plan.Remove), len(plan.Unfinished), len(plan.Keep))
+	fmt.Fprintf(a.Out, "%d snapshots were deleted. The space is freed during later backups.\n", removed)
+	return OK
+}
+
+func (a *App) show(p retention.Plan) {
+	line := func(i retention.Item) {
+		fmt.Fprintf(a.Out, "  %s  %s  %d files  %s  %s\n", i.Record, when(i.Created), i.Files, size(i.Bytes), strings.Join(i.Why, ", "))
+	}
+	fmt.Fprintf(a.Out, "Keep %d:\n", len(p.Keep))
+	for _, i := range p.Keep {
+		line(i)
+	}
+	if p.Others > 0 {
+		fmt.Fprintf(a.Out, "Never touched here: %d snapshots that are recent leftovers or from something else.\n", p.Others)
+	}
+	if p.Empty() {
+		fmt.Fprintln(a.Out, "Nothing to remove.")
+		return
+	}
+	fmt.Fprintf(a.Out, "Would remove %d:\n", len(p.Remove))
+	for _, i := range p.Remove {
+		line(i)
+	}
+	if len(p.Unfinished) > 0 {
+		fmt.Fprintf(a.Out, "Would remove %d leftovers of failed backups:\n", len(p.Unfinished))
+		for _, s := range p.Unfinished {
+			fmt.Fprintf(a.Out, "  %s  %s\n", s.ID, when(s.Start))
+		}
+	}
+	fmt.Fprintf(a.Out, "Nothing was removed. This cannot be undone. To remove exactly these, add: --confirm %s\n", p.Code)
 }
 
 func when(t time.Time) string { return t.Local().Format("2006-01-02 15:04 MST") }

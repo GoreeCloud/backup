@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/GoreeCloud/backup/internal/fidelity"
 	"github.com/GoreeCloud/backup/internal/job"
 	"github.com/GoreeCloud/backup/internal/recovery"
+	"github.com/GoreeCloud/backup/internal/retention"
 )
 
 const phrase = "synthetic passphrase for tests only"
@@ -346,6 +348,49 @@ func TestOneAtATimeAndCleanUp(t *testing.T) {
 		t.Fatalf("canceled: %v", err)
 	}
 	check(t, open(t, s).Close()) // The lock was released.
+}
+
+func TestOnlyRetentionCanDelete(t *testing.T) {
+	s, _ := created(t)
+	e := open(t, s)
+	if _, ok := any(e).(retention.Remover); ok {
+		t.Fatal("the connection used by jobs can delete")
+	}
+	source := folder(t)
+	writeAll(t, source, map[string]string{"file": "x", "folder/deep": "y"})
+	one, err := e.BackUp(t.Context(), source, "run1")
+	check(t, err)
+	two, err := e.BackUp(t.Context(), source, "run2")
+	check(t, err)
+	names, err := e.TopNames(t.Context(), one.ID)
+	slices.Sort(names)
+	if err != nil || !slices.Equal(names, []string{"file", "folder"}) {
+		t.Fatalf("names: %q %v", names, err)
+	}
+	found, err := e.Snapshots(t.Context())
+	if err != nil || len(found) != 2 || found[0].Source != source || found[0].Computer != "synthetic" || found[0].Start.IsZero() || found[0].RunID == "" {
+		t.Fatalf("snapshots: %+v %v", found, err)
+	}
+	check(t, e.Close())
+	reader := s
+	reader.ReadOnly = true
+	if _, err := OpenRetention(t.Context(), reader); err == nil {
+		t.Fatal("read-only connection may delete")
+	}
+	r, err := OpenRetention(t.Context(), s)
+	check(t, err)
+	defer r.Close()
+	for _, bad := range []string{"", "--all", source} {
+		if err := r.Remove(t.Context(), bad); err == nil || errors.Is(err, ErrFailed) {
+			t.Fatalf("%q reached Kopia: %v", bad, err)
+		}
+	}
+	check(t, r.Remove(t.Context(), one.ID))
+	if found, err := r.Snapshots(t.Context()); err != nil || len(found) != 1 || found[0].ID != two.ID {
+		t.Fatalf("left: %+v %v", found, err)
+	}
+	// Both held the same files. The other backup must still be complete.
+	check(t, r.Verify(t.Context(), two.ID))
 }
 
 func TestInstantaneousLookDoesNotStopABackup(t *testing.T) {

@@ -1,6 +1,6 @@
 # Kopia repositories
 
-Internal document revision: rev.2. Last edited: 2026-12-22T12:18:57+00:00.
+Internal document revision: rev.3. Last edited: 2026-12-22T12:40:22+00:00.
 
 `internal/kopia` (Linux x64) lets a [backup job](JOBS.md) use a lasting Kopia repository. It is a library, tested with synthetic data only. [gc-backup](COMMAND.md) is a development command that uses it. There is no service or schedule, and no real repository uses it yet.
 
@@ -23,7 +23,7 @@ Clearing the ignore setting does not help: Kopia then falls back to its built-in
 - **Private passphrase.** It is never in the command line, the repository settings, the cache or an error. Kopia receives it through its environment, which other accounts cannot read. `PassphraseFile` accepts only a file that nobody else can access.
 - **Its own cache folder.** Kopia deletes its whole cache folder after a wrong passphrase. It gets a subfolder of its own, so other files are safe and the next run still works.
 - **One at a time.** A lock in the state folder stops a second run on the same computer. It is released even after a crash.
-- **No deletion.** The adapter has no way to remove a snapshot, and reports an error if an earlier one disappears during a backup.
+- **No deletion by backups.** The connection that a job gets has no way to remove a snapshot, and reports an error if an earlier one disappears during a backup.
 
 ## Folders
 
@@ -37,7 +37,7 @@ All three must already exist and be private to one account.
 
 ## Limits
 
-- **Repositories only grow.** Removing old backups needs a separate retention tool with its own authority. It does not exist yet.
+- **Repositories grow until old backups are removed by hand.** That uses a separate connection. See [removing old backups](RETENTION.md).
 - **Checking is slow over a network.** A job reads back all data of its backup every time. Over a slow link to the drive, a large backup may take hours. A lighter schedule for full checks has not been designed.
 - Kopia may still run its own maintenance during a backup, which removes only data that no backup uses.
 - The lock covers one state folder. Two computers must not share a repository.
