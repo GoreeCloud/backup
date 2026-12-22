@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -380,6 +381,33 @@ func TestPrune(t *testing.T) {
 	}
 }
 
+func TestFoldersOfKilledCommandsAreRemoved(t *testing.T) {
+	root := t.TempDir()
+	make := func(name string, age time.Duration) string {
+		t.Helper()
+		path := filepath.Join(root, name)
+		check(t, os.MkdirAll(filepath.Join(path, "cache"), 0o700))
+		check(t, os.Chtimes(path, time.Time{}, time.Now().Add(-age)))
+		return path
+	}
+	killed, fresh, other := make("gc-backup-1", time.Hour), make("gc-backup-2", time.Second), make("gc-interim-backup", time.Hour)
+	running := &App{Runtime: root}
+	used, err := running.private()
+	check(t, err)
+	check(t, os.Chtimes(used, time.Time{}, time.Now().Add(-time.Hour)))
+	mine, err := (&App{Runtime: root}).private()
+	check(t, err)
+	for path, stays := range map[string]bool{killed: false, fresh: true, other: true, used: true, mine: true} {
+		if _, err := os.Stat(path); (err == nil) != stays {
+			t.Errorf("%s: %v", filepath.Base(path), err)
+		}
+	}
+	runtime.KeepAlive(running)
+	if _, err := (&App{Runtime: filepath.Join(root, "missing")}).private(); err == nil {
+		t.Error("made without a folder in memory")
+	}
+}
+
 func TestStatus(t *testing.T) {
 	b := newBench(t)
 	check(t, os.MkdirAll(b.c.State, 0o700))
@@ -400,7 +428,7 @@ func TestStatus(t *testing.T) {
 	b.expect(Problem, "the last good backup is from", "status") // The clock is wrong.
 	put(successFile, done)
 
-	put(attemptFile, job.Result{Version: 1, State: running, Started: now})
+	put(attemptFile, job.Result{Version: 1, State: inProgress, Started: now})
 	b.expect(Problem, "was interrupted", "status")
 	lock, err := os.Create(filepath.Join(b.c.State, "lock"))
 	check(t, err)

@@ -20,8 +20,8 @@ const (
 	causeFile   = "last-problem.txt"
 )
 
-// running marks an attempt that has not ended. It is never a job's own result.
-const running job.State = "running"
+// inProgress marks an attempt that has not ended. It is never a job's own result.
+const inProgress job.State = "running"
 
 // pin remembers which repository this computer uses, so that another one in the
 // same place is noticed.
