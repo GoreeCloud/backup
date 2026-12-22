@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.7. Last edited: 2026-12-22T08:45:23+00:00.
+Internal document revision: rev.8. Last edited: 2026-12-22T09:02:45+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -48,3 +48,9 @@ The Kopia drill (`GC_TEST_KOPIA_BINARY`, see above) now also proves that:
 Each damage check uses a client with an empty cache, so a cached copy cannot hide the damage. The upload is slowed for the interruption test so that it cannot finish first.
 
 Not covered: power loss, a full or disconnected drive, damage to index files, interruption during maintenance or deletion, large trees, and real storage.
+
+## Job contract
+
+`go test -race ./internal/job` uses an engine that injects faults: wrong, missing or swapped drives, a replaced repository, unaccepted losses, a changing source, failed writes and checks, cancellation, time limits, and altered or mismatched backups. It needs `/dev/shm` and no backup engine.
+
+With `GC_TEST_KOPIA_BINARY` set, `./internal/engine` also runs the contract with the real pinned Kopia binary on a disposable in-memory fixture. It proves that an unaccepted loss is refused before anything is written, that a separate read-only client can recover using only the repository and the record snapshot, and that the verification call used by jobs notices altered data. The drive in that test is simulated.

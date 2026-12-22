@@ -182,38 +182,82 @@ func (d drill) restore(ctx context.Context, client, object, name string) error {
 // interrupts and damages it on purpose. The binary must match the pinned release
 // executable. Credentials are synthetic, never passed on argv or returned.
 func QualifyKopia(ctx context.Context, binary string) (Receipt, error) {
-	var none Receipt
+	d, remove, err := openDrill(ctx, binary)
+	if err != nil {
+		return Receipt{}, err
+	}
+	defer remove()
+	receipt, err := d.qualify(ctx)
+	if err != nil {
+		return Receipt{}, err
+	}
+	return receipt, nil
+}
+
+// openDrill checks the binary and prepares an empty fixture in memory. Call the
+// returned function to delete it.
+func openDrill(ctx context.Context, binary string) (_ drill, remove func(), _ error) {
+	var none drill
+	fail := func(err error) (drill, func(), error) { return none, nil, err }
 	if err := ctx.Err(); err != nil {
-		return none, err
+		return fail(err)
 	}
 	source, err := filepath.Abs(binary)
 	if err != nil {
-		return none, err
+		return fail(err)
 	}
 	if got, err := digest(source); err != nil || got != KopiaDigest {
-		return none, errors.New("unqualified Kopia executable")
+		return fail(errors.New("unqualified Kopia executable"))
 	}
 	kind, err := exec.CommandContext(ctx, "/usr/bin/findmnt", "-n", "-T", "/dev/shm", "-o", "FSTYPE").Output()
 	if err != nil || strings.TrimSpace(string(kind)) != "tmpfs" {
-		return none, errors.New("RAM-backed fixture required")
+		return fail(errors.New("RAM-backed fixture required"))
 	}
 	root, err := os.MkdirTemp("/dev/shm", "gc-backup-go-drill-")
 	if err != nil {
-		return none, err
+		return fail(err)
 	}
-	defer os.RemoveAll(root)
+	remove = func() { os.RemoveAll(root) }
 	d := drill{root: root, binary: filepath.Join(root, "kopia")}
-	if err := stageBinary(source, d.binary); err != nil {
-		return none, err
+	err = stageBinary(source, d.binary)
+	if err == nil {
+		d.password, err = secret()
 	}
-	if d.password, err = secret(); err != nil {
-		return none, err
-	}
-	receipt, err := d.qualify(ctx)
 	if err != nil {
-		return none, err
+		remove()
+		return fail(err)
 	}
-	return receipt, nil
+	return d, remove, nil
+}
+
+// createRepository makes the disposable repository and returns its identity.
+func (d drill) createRepository(ctx context.Context) (string, error) {
+	if err := os.MkdirAll(d.path("source-client", "cache"), 0o700); err != nil {
+		return "", err
+	}
+	version, err := d.run(ctx, "source-client", d.password, "--version")
+	if err != nil || !strings.Contains(string(version), KopiaRevision) {
+		return "", errors.New("engine revision mismatch")
+	}
+	if _, err := d.run(ctx, "source-client", d.password, "repository", "create", "filesystem", "--path="+d.path("repository"),
+		"--no-persist-credentials", "--cache-directory="+d.path("source-client", "cache")); err != nil {
+		return "", fmt.Errorf("create: %w", err)
+	}
+	return d.repositoryID(ctx, "source-client")
+}
+
+func (d drill) repositoryID(ctx context.Context, client string) (string, error) {
+	raw, err := d.run(ctx, client, d.password, "repository", "status", "--json")
+	if err != nil {
+		return "", fmt.Errorf("status: %w", err)
+	}
+	var status struct {
+		ID string `json:"uniqueIDHex"`
+	}
+	if err := json.Unmarshal(raw, &status); err != nil || !opaque.MatchString(status.ID) {
+		return "", errors.New("repository identity unavailable")
+	}
+	return status.ID, nil
 }
 
 // stageBinary makes a private copy and checks it again before anything runs it.
@@ -301,28 +345,9 @@ func (d drill) qualify(ctx context.Context) (Receipt, error) {
 		}
 	}
 
-	if err := os.MkdirAll(d.path("source-client", "cache"), 0o700); err != nil {
+	if r.RepositoryID, err = d.createRepository(ctx); err != nil {
 		return r, err
 	}
-	version, err := d.run(ctx, "source-client", d.password, "--version")
-	if err != nil || !strings.Contains(string(version), KopiaRevision) {
-		return r, errors.New("engine revision mismatch")
-	}
-	if _, err := d.run(ctx, "source-client", d.password, "repository", "create", "filesystem", "--path="+d.path("repository"),
-		"--no-persist-credentials", "--cache-directory="+d.path("source-client", "cache")); err != nil {
-		return r, fmt.Errorf("create: %w", err)
-	}
-	raw, err := d.run(ctx, "source-client", d.password, "repository", "status", "--json")
-	if err != nil {
-		return r, fmt.Errorf("status: %w", err)
-	}
-	var status struct {
-		ID string `json:"uniqueIDHex"`
-	}
-	if err := json.Unmarshal(raw, &status); err != nil || !opaque.MatchString(status.ID) {
-		return r, errors.New("repository identity unavailable")
-	}
-	r.RepositoryID = status.ID
 	if err := d.backUp(ctx, "source"); err != nil {
 		return r, fmt.Errorf("snapshot: %w", err)
 	}
@@ -477,6 +502,23 @@ func (d drill) interrupt(ctx context.Context, earlier string) error {
 	return nil
 }
 
+// alter changes the disposable repository's data files without resizing them.
+func alter(packs []string) error {
+	for _, path := range packs {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for i := 0; i < len(b); i += 16 { // Packs hold padding, so touch every block.
+			b[i] ^= 1
+		}
+		if err := errors.Join(os.Chmod(path, 0o600), os.WriteFile(path, b, 0o600)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // damage removes, then alters, the disposable repository's data. Every check
 // uses a client with an empty cache, so a cached copy cannot hide the damage.
 func (d drill) damage(ctx context.Context, object string, r *Receipt) error {
@@ -514,17 +556,8 @@ func (d drill) damage(ctx context.Context, object string, r *Receipt) error {
 	}
 	r.MissingDataDetected = true
 
-	for _, path := range packs {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		for i := 0; i < len(b); i += 16 { // Packs hold padding, so touch every block.
-			b[i] ^= 1
-		}
-		if err := errors.Join(os.Chmod(path, 0o600), os.WriteFile(path, b, 0o600)); err != nil {
-			return err
-		}
+	if err := alter(packs); err != nil {
+		return err
 	}
 	if err := reject("damaged-client", "damaged data"); err != nil {
 		return err
