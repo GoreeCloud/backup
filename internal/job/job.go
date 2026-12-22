@@ -8,17 +8,15 @@
 package job
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"regexp"
 	"slices"
 	"time"
 
 	"github.com/GoreeCloud/backup/internal/fidelity"
 	"github.com/GoreeCloud/backup/internal/recovery"
+	"github.com/GoreeCloud/backup/internal/strictjson"
 )
 
 const Version = 1
@@ -93,22 +91,10 @@ func (s Spec) Validate() error {
 // or newer safety setting is never silently ignored.
 func DecodeSpec(b []byte) (Spec, error) {
 	var s Spec
-	if err := strict(b, &s); err != nil {
+	if err := strictjson.Unmarshal(b, &s); err != nil {
 		return Spec{}, errors.New("invalid job document")
 	}
 	return s, s.Validate()
-}
-
-func strict(b []byte, v any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
-		return err
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return errors.New("trailing data")
-	}
-	return nil
 }
 
 type State string

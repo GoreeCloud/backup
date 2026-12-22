@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.8. Last edited: 2026-12-22T09:02:45+00:00.
+Internal document revision: rev.9. Last edited: 2026-12-22T09:37:07+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -54,3 +54,9 @@ Not covered: power loss, a full or disconnected drive, damage to index files, in
 `go test -race ./internal/job` uses an engine that injects faults: wrong, missing or swapped drives, a replaced repository, unaccepted losses, a changing source, failed writes and checks, cancellation, time limits, and altered or mismatched backups. It needs `/dev/shm` and no backup engine.
 
 With `GC_TEST_KOPIA_BINARY` set, `./internal/engine` also runs the contract with the real pinned Kopia binary on a disposable in-memory fixture. It proves that an unaccepted loss is refused before anything is written, that a separate read-only client can recover using only the repository and the record snapshot, and that the verification call used by jobs notices altered data. The drive in that test is simulated.
+
+## Drive identification
+
+`go test -race ./internal/drive` describes hardware with small files, so it needs no drive: unplugged, swapped, copied, reformatted, read-only and internal disks, encrypted and combined volumes, network folders, and answers that disagree. Checking real hardware is optional and read-only; see [drives](DRIVES.md).
+
+Observed December 22, 2026 on two Linux computers: a USB drive was recognized; a second USB drive was not accepted in its place, in either direction; folders on internal disks could not be enrolled; and network and in-memory folders were refused.

@@ -25,6 +25,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/GoreeCloud/backup/internal/strictjson"
 )
 
 const (
@@ -258,7 +260,7 @@ func Decode(in io.Reader) (Record, string, error) {
 	}
 	sum := sha256.New()
 	var h header
-	if !scanner.Scan() || strict(scanner.Bytes(), &h) != nil || h != (header{Format, Version}) {
+	if !scanner.Scan() || strictjson.Unmarshal(scanner.Bytes(), &h) != nil || h != (header{Format, Version}) {
 		return fail("unsupported header")
 	}
 	sum.Write(scanner.Bytes())
@@ -266,7 +268,7 @@ func Decode(in io.Reader) (Record, string, error) {
 	for scanner.Scan() {
 		b := scanner.Bytes()
 		var end trailer
-		if strict(b, &end) == nil {
+		if strictjson.Unmarshal(b, &end) == nil {
 			if end.Entries != len(r.Entries) || end.SHA256 != hexSum(sum) {
 				return fail("checksum mismatch")
 			}
@@ -279,7 +281,7 @@ func Decode(in io.Reader) (Record, string, error) {
 			return r, end.SHA256, nil
 		}
 		var w wireEntry
-		if strict(b, &w) != nil {
+		if strictjson.Unmarshal(b, &w) != nil {
 			return fail("malformed entry")
 		}
 		sum.Write(b)
@@ -304,18 +306,6 @@ func wholeLines(data []byte, atEOF bool) (int, []byte, error) {
 		return 0, nil, errors.New("unterminated line")
 	}
 	return 0, nil, nil
-}
-
-func strict(b []byte, v any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
-		return err
-	}
-	if _, err := d.Token(); err != io.EOF {
-		return errors.New("trailing data")
-	}
-	return nil
 }
 
 // validate rejects records that could name anything outside the tree.
