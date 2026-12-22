@@ -178,6 +178,17 @@ type Recovered struct {
 	Losses             map[fidelity.HazardKind]int // Accepted when the backup was made.
 }
 
+// RunInfo describes a finished run, as recorded inside the repository.
+type RunInfo struct {
+	RecordSnapshot string                      `json:"record_snapshot"`
+	JobID          string                      `json:"job_id"`
+	RunID          string                      `json:"run_id"`
+	Created        time.Time                   `json:"created"`
+	Files          int                         `json:"files"`
+	Bytes          int64                       `json:"bytes"`
+	Losses         map[fidelity.HazardKind]int `json:"accepted_losses,omitempty"`
+}
+
 // Passport turns a proven recovery into portable evidence for signing. This
 // passport version has no field for accepted losses, so it cannot describe a
 // recovery that has any.

@@ -1,6 +1,6 @@
 # Features
 
-Internal document revision: rev.11. Last edited: 2026-12-22T11:36:45+00:00.
+Internal document revision: rev.12. Last edited: 2026-12-22T12:18:57+00:00.
 Implemented, locally testable reference logic: recovery-evidence classification (missing, failed, stale, verified), snapshot binding and supplied destination-observation eligibility. No actual recovery or mount attestation.
 Planned: encrypted incremental/full snapshots, policy schedules, compression/deduplication, repository catalog and browsing, file/folder restoration, integrity checks, retention, local/NAS/S3/B2/WebDAV/other qualified storage, remote replication, bandwidth controls, import/export/migration, device agents, centralized jobs, audit, application-consistent database/container backup and system recovery.
 Signature roadmap: Recovery Assurance (actual restore drills), Protection Mesh (workload coverage), Recovery Timeline, Resilience Vault (protected retention, independent copies), Application-Aware Recovery, Recovery Passport (portable authenticated manifest without plaintext credentials), Intelligent Protection (capacity and coverage alerts), local-first AI Recovery Assistant (redacted diagnostics, no autonomous destructive actions).
@@ -27,3 +27,5 @@ Drive identification (`internal/drive`, Linux): recognizes an enrolled USB drive
 Vouching for a drive on another computer (`internal/vouch`, Linux): a one-time question placed in the network folder and a signed answer from the computer that holds the drive. See [drives](DRIVES.md). No service or key management exists yet.
 
 Kopia repository adapter (`internal/kopia`, Linux x64): creates and uses lasting encrypted repositories for backup jobs, refuses settings that could lose data, and never deletes a backup. See [Kopia repositories](KOPIA.md). Tested with synthetic data only.
+
+`gc-backup` command (Linux x64, development version): create, run, status, list and recover for a USB drive on the same computer. See [the command](COMMAND.md). Tested with made-up files only.

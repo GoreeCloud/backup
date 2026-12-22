@@ -284,6 +284,24 @@ func (r Runner) recover(ctx context.Context, repositoryID, recordSnapshot, targe
 	return out, nil
 }
 
+// Describe reads what a finished run holds, without restoring its files. It
+// needs only the repository, so it also works after the computer is lost.
+func (r Runner) Describe(ctx context.Context, repositoryID, recordSnapshot string) (RunInfo, error) {
+	if !opaque.MatchString(repositoryID) || !opaque.MatchString(recordSnapshot) {
+		return RunInfo{}, &Failure{InvalidJob, nil}
+	}
+	if err := checkStaging(r.Staging); err != nil {
+		return RunInfo{}, &Failure{UnsafeStaging, err}
+	}
+	m, record, f := r.readRecord(ctx, repositoryID, recordSnapshot)
+	if f != nil {
+		return RunInfo{}, interrupted(ctx, ctx, f)
+	}
+	info := RunInfo{RecordSnapshot: recordSnapshot, JobID: m.JobID, RunID: m.RunID, Created: m.Created, Losses: count(record.Hazards())}
+	info.Files, info.Bytes = totals(record)
+	return info, nil
+}
+
 // readRecord restores and checks the description of a run, in memory.
 func (r Runner) readRecord(ctx context.Context, repositoryID, snapshot string) (manifest, fidelity.Record, *Failure) {
 	var m manifest
