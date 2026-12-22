@@ -369,7 +369,10 @@ func TestPrune(t *testing.T) {
 	check(t, errors.Join(os.Chmod(first, 0o600), os.WriteFile(first, text, 0o600)))
 	check(t, os.RemoveAll(filepath.Join(b.c.Cache, "kopia")))
 	b.expect(Problem, "nothing was removed", "prune", "--confirm", fresh)
-	e, err := kopia.Open(t.Context(), b.c.kopia(true))
+	settings, staging, err := (&App{Runtime: b.runtime}).kopia(b.c, true)
+	check(t, err)
+	defer os.RemoveAll(staging)
+	e, err := kopia.Open(t.Context(), settings)
 	check(t, err)
 	defer e.Close()
 	if found, err := e.Snapshots(t.Context()); err != nil || len(found) != 6 {

@@ -439,21 +439,25 @@ func TestNewVoucherNeedsAnEnrolledDriveAndTheRightKey(t *testing.T) {
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	check(t, err)
 	e := drive.Enrollment{Version: drive.Version, DestinationID: "drive1", FilesystemUUID: "11111111-2222-3333-4444-555555555555", FilesystemType: "ext4", HardwareID: strings.Repeat("0", 64)}
-	if _, err := NewVoucher("/x", e, key); err != nil {
+	look := func(context.Context, string) (recovery.DestinationObservation, error) { return good, nil }
+	if _, err := NewVoucher("/x", e, key, look); err != nil {
 		t.Fatal(err)
 	}
 	other, err := rsa.GenerateKey(rand.Reader, 2048)
 	check(t, err)
-	if _, err := NewVoucher("/x", e, other); err == nil {
+	if _, err := NewVoucher("/x", e, other, look); err == nil {
 		t.Error("wrong kind of key accepted")
 	}
-	if _, err := NewVoucher("/x", e, nil); err == nil {
+	if _, err := NewVoucher("/x", e, nil, look); err == nil {
 		t.Error("missing key accepted")
 	}
-	if _, err := NewVoucher("x", e, key); err == nil {
+	if _, err := NewVoucher("x", e, key, look); err == nil {
 		t.Error("relative path accepted")
 	}
-	if _, err := NewVoucher("/x", drive.Enrollment{}, key); err == nil {
+	if _, err := NewVoucher("/x", drive.Enrollment{}, key, look); err == nil {
 		t.Error("missing enrollment accepted")
+	}
+	if _, err := NewVoucher("/x", e, key, nil); err == nil {
+		t.Error("missing drive check accepted")
 	}
 }

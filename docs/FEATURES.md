@@ -1,6 +1,6 @@
 # Features
 
-Internal document revision: rev.13. Last edited: 2026-12-22T12:40:22+00:00.
+Internal document revision: rev.14. Last edited: 2026-12-22T18:01:02+00:00.
 Implemented, locally testable reference logic: recovery-evidence classification (missing, failed, stale, verified), snapshot binding and supplied destination-observation eligibility. No actual recovery or mount attestation.
 Planned: encrypted incremental/full snapshots, policy schedules, compression/deduplication, repository catalog and browsing, file/folder restoration, integrity checks, retention, local/NAS/S3/B2/WebDAV/other qualified storage, remote replication, bandwidth controls, import/export/migration, device agents, centralized jobs, audit, application-consistent database/container backup and system recovery.
 Signature roadmap: Recovery Assurance (actual restore drills), Protection Mesh (workload coverage), Recovery Timeline, Resilience Vault (protected retention, independent copies), Application-Aware Recovery, Recovery Passport (portable authenticated manifest without plaintext credentials), Intelligent Protection (capacity and coverage alerts), local-first AI Recovery Assistant (redacted diagnostics, no autonomous destructive actions).
@@ -24,10 +24,10 @@ Backup job contract (`internal/job`, Linux): versioned job documents, an engine 
 
 Drive identification (`internal/drive`, Linux): recognizes an enrolled USB drive by file system and hardware identity, and rejects unplugged, swapped, copied, internal and read-only destinations. See [drives](DRIVES.md).
 
-Vouching for a drive on another computer (`internal/vouch`, Linux): a one-time question placed in the network folder and a signed answer from the computer that holds the drive. See [drives](DRIVES.md). No service or key management exists yet.
+Vouching for a drive on another computer (`internal/vouch`, Linux): a one-time question placed in the network folder and a signed answer from the computer that holds the drive. See [drives](DRIVES.md). `gc-backup make-key` and `gc-backup vouch` provide the computer with the drive.
 
 Kopia repository adapter (`internal/kopia`, Linux x64): creates and uses lasting encrypted repositories for backup jobs, refuses settings that could lose data, and gives backup jobs no way to delete a backup. See [Kopia repositories](KOPIA.md). Tested with synthetic data only.
 
-`gc-backup` command (Linux x64, development version): create, run, status, list and recover for a USB drive on the same computer. See [the command](COMMAND.md). Tested with made-up files only.
+`gc-backup` command (Linux x64, development version): create, run, status, list and recover for a USB drive on the same computer, or on another one that confirms it. See [the command](COMMAND.md). Tested with made-up files only.
 
 Removing old backups (`internal/retention` and `gc-backup prune`, development version): a plan is shown first, and only that exact plan can be carried out, after the newest backup is read back in full. See [removing old backups](RETENTION.md). Tested with made-up files only.
