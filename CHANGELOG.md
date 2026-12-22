@@ -1,6 +1,6 @@
 # Changelog
 
-Internal document revision: rev.8. Last edited: 2026-12-22T09:02:45+00:00.
+Internal document revision: rev.9. Last edited: 2026-12-22T09:37:07+00:00.
 Unreleased: clean-slate original documentation and offline recovery-evidence and storage eligibility reference rules. No engine import, release or deployment.
 
 Unreleased: opt-in RAM-backed synthetic Kopia backup, 100% content verification, wrong-password rejection and byte-identical restore; no operational integration.
@@ -18,3 +18,5 @@ Unreleased: secondary engine release hash comparison, reusable Restic and Rclone
 Unreleased: engine-independent fidelity records that report what an engine may lose, repair extended attributes and access lists, and prove a restore; Kopia drill extended with missing data, damaged data, a killed backup and Recovery Passport creation.
 
 Unreleased: versioned backup job contract with engine interface, explicit acceptance of losses, source-change detection, repeated drive and repository checks, and recovery that releases files only after they match; exercised with a fault-injecting engine and the pinned Kopia binary.
+
+Unreleased: identification of enrolled USB backup drives from kernel and hardware facts, usable as the destination check of a backup job; one shared strict JSON reader.
