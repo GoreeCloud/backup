@@ -1,8 +1,8 @@
 # Backup job contract
 
-Internal document revision: rev.3. Last edited: 2026-12-22T10:05:01+00:00.
+Internal document revision: rev.4. Last edited: 2026-12-22T11:36:45+00:00.
 
-`internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. It is a library: there is no scheduler, command, service or production engine adapter yet.
+`internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. It is a library: there is no scheduler, command or service yet. The engine adapter is described in [Kopia repositories](KOPIA.md).
 
 ## A backup succeeds only if
 
@@ -12,8 +12,9 @@ Internal document revision: rev.3. Last edited: 2026-12-22T10:05:01+00:00.
 4. The repository on it is the one the job names.
 5. Everything the engine might lose is on the job's `accept` list. Hard links, special files and unsupported attributes can be accepted. File names that are not valid UTF-8 cannot, because Kopia can merge two such files into one.
 6. The source is identical before and after the engine reads it. If it changed, the job tries again up to `attempts` times. Nothing else is retried.
-7. The engine reads back and checks all data of both snapshots.
-8. The drive and repository are still the right ones, checked again before the record is written and at the end.
+7. The snapshot holds as many files, bytes, folders and links as the source. An engine may skip files because of an ignore rule and still report success.
+8. The engine reads back and checks all data of both snapshots.
+9. The drive and repository are still the right ones, checked again before the record is written and at the end.
 
 Steps 1 to 5 happen before anything is written.
 

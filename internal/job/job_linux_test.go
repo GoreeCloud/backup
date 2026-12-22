@@ -32,6 +32,7 @@ type fakeEngine struct {
 	backUps    int
 	onBackUp   func(n int, folder string) (skipID bool, err error)
 	onVerify   func() error
+	misses     func(*Stored) // Makes the snapshot hold something else.
 }
 
 func (e *fakeEngine) Revision() string { return strings.Repeat("a", 40) }
@@ -40,18 +41,40 @@ func (e *fakeEngine) RepositoryID(ctx context.Context) (string, error) {
 	return e.repository, ctx.Err()
 }
 
-func (e *fakeEngine) BackUp(ctx context.Context, folder, _ string) (string, error) {
+func (e *fakeEngine) BackUp(ctx context.Context, folder, _ string) (Stored, error) {
 	e.backUps++
 	id := fmt.Sprintf("snap%d", e.backUps)
 	if err := copyTree(folder, filepath.Join(e.store, id)); err != nil {
-		return "", err
+		return Stored{}, err
 	}
 	if e.onBackUp != nil {
 		if skip, err := e.onBackUp(e.backUps, folder); skip || err != nil {
-			return "", err
+			return Stored{}, err
 		}
 	}
-	return id, ctx.Err()
+	held := Stored{ID: id}
+	err := filepath.WalkDir(filepath.Join(e.store, id), func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir():
+			held.Folders++
+		case d.Type().IsRegular():
+			held.Files++
+			held.Bytes += info.Size()
+		case d.Type()&os.ModeSymlink != 0:
+			held.Links++
+		}
+		return nil
+	})
+	if e.misses != nil {
+		e.misses(&held)
+	}
+	return held, errors.Join(err, ctx.Err())
 }
 
 func (e *fakeEngine) Verify(ctx context.Context, snapshots ...string) error {
@@ -138,6 +161,7 @@ func setUp(t *testing.T) *fixture {
 	check(t, os.MkdirAll(filepath.Join(source, "folder"), 0o700))
 	check(t, os.WriteFile(filepath.Join(source, "folder", "private-file-name"), []byte("synthetic"), 0o600))
 	check(t, os.WriteFile(filepath.Join(source, "other"), []byte("synthetic two"), 0o640))
+	check(t, os.Symlink("other", filepath.Join(source, "link")))
 	if err := syscall.Setxattr(filepath.Join(source, "other"), "user.label", []byte("kept"), 0); err != nil {
 		t.Skip("file system has no extended attributes")
 	}
@@ -281,6 +305,17 @@ func TestFailuresAfterWriting(t *testing.T) {
 					return false, broken
 				}
 				return false, nil
+			}
+		}},
+		"a file was left out":   {IncompleteBackup, 1, func(f *fixture) { f.engine.misses = func(s *Stored) { s.Files-- } }},
+		"a folder was left out": {IncompleteBackup, 1, func(f *fixture) { f.engine.misses = func(s *Stored) { s.Folders-- } }},
+		"a link was left out":   {IncompleteBackup, 1, func(f *fixture) { f.engine.misses = func(s *Stored) { s.Links-- } }},
+		"a file was cut short":  {IncompleteBackup, 1, func(f *fixture) { f.engine.misses = func(s *Stored) { s.Bytes-- } }},
+		"part of the record was left out": {IncompleteBackup, 2, func(f *fixture) {
+			f.engine.misses = func(s *Stored) {
+				if s.ID == "snap2" {
+					s.Files--
+				}
 			}
 		}},
 		"no identifier": {EngineFailed, 0, func(f *fixture) {

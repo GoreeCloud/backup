@@ -126,21 +126,19 @@ func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *R
 		}
 	}
 
-	tree, err := r.Engine.BackUp(ctx, source, result.RunID)
-	if opaque.MatchString(tree) {
-		result.Unfinished = append(result.Unfinished, tree)
-	} else if err == nil {
-		err = errors.New("engine returned no snapshot identifier")
-	}
-	if err != nil {
-		return true, &Failure{EngineFailed, err}
+	tree, stored := r.store(ctx, source, before, result)
+	if stored != nil && stored.Reason != IncompleteBackup {
+		return true, stored
 	}
 	after, f := captureSource(ctx, source)
 	if f != nil {
 		return true, f
 	}
 	if len(fidelity.Diff(before, after)) != 0 {
-		return true, &Failure{SourceChanged, nil}
+		return true, &Failure{SourceChanged, nil} // Also explains a different count.
+	}
+	if stored != nil {
+		return true, stored
 	}
 
 	folder, err := os.MkdirTemp(r.Staging, "run-")
@@ -163,14 +161,13 @@ func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *R
 	if f := r.checkDestination(ctx, spec); f != nil {
 		return true, f
 	}
-	record, err := r.Engine.BackUp(ctx, folder, result.RunID)
-	if opaque.MatchString(record) {
-		result.Unfinished = append(result.Unfinished, record)
-	} else if err == nil {
-		err = errors.New("engine returned no snapshot identifier")
-	}
+	described, err := fidelity.Capture(ctx, folder)
 	if err != nil {
-		return true, &Failure{EngineFailed, err}
+		return true, &Failure{StorageError, err}
+	}
+	record, f := r.store(ctx, folder, described, result)
+	if f != nil {
+		return true, f
 	}
 	if err := r.Engine.Verify(ctx, tree, record); err != nil {
 		return true, &Failure{VerificationFailed, err}
@@ -184,6 +181,34 @@ func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *R
 	result.Unfinished = result.Unfinished[:len(result.Unfinished)-2] // Both are now vouched for.
 	result.RecordSnapshot = record
 	return true, nil
+}
+
+// store makes one snapshot and compares what it holds with what was there. An
+// engine may skip files because of an ignore rule and still report success.
+func (r Runner) store(ctx context.Context, folder string, want fidelity.Record, result *Result) (string, *Failure) {
+	got, err := r.Engine.BackUp(ctx, folder, result.RunID)
+	if opaque.MatchString(got.ID) {
+		result.Unfinished = append(result.Unfinished, got.ID)
+	} else if err == nil {
+		err = errors.New("engine returned no snapshot identifier")
+	}
+	if err != nil {
+		return "", &Failure{EngineFailed, err}
+	}
+	expected := Stored{ID: got.ID}
+	expected.Files, expected.Bytes = totals(want)
+	for _, e := range want.Entries {
+		switch e.Kind {
+		case fidelity.Dir:
+			expected.Folders++
+		case fidelity.Symlink:
+			expected.Links++
+		}
+	}
+	if got != expected {
+		return got.ID, &Failure{IncompleteBackup, nil}
+	}
+	return got.ID, nil
 }
 
 func captureSource(ctx context.Context, source string) (fidelity.Record, *Failure) {
