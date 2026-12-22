@@ -1,6 +1,6 @@
 # Backup job contract
 
-Internal document revision: rev.2. Last edited: 2026-12-22T09:37:07+00:00.
+Internal document revision: rev.3. Last edited: 2026-12-22T10:05:01+00:00.
 
 `internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. It is a library: there is no scheduler, command, service or production engine adapter yet.
 
@@ -38,7 +38,7 @@ Files are restored to `<target>.unproven`, repaired, and compared with the recor
 
 - hold a lock, so two runs never use one repository at once;
 - pause or snapshot applications and databases first; a detected change is an error, not a consistent copy;
-- supply an observer that identifies the real device. [Drive identification](DRIVES.md) does this for USB drives on the same computer, not for network folders;
+- supply an observer that identifies the real device. [Drive identification](DRIVES.md) does this for USB drives on the same computer, and for a network folder when the computer with the drive vouches for it;
 - leave room in memory for the record of a large tree;
 - treat file ownership as not covered.
 
