@@ -1,6 +1,6 @@
 # Features
 
-Internal document revision: rev.6. Last edited: 2026-12-14T17:53:39+00:00.
+Internal document revision: rev.7. Last edited: 2026-12-22T08:45:23+00:00.
 Implemented, locally testable reference logic: recovery-evidence classification (missing, failed, stale, verified), snapshot binding and supplied destination-observation eligibility. No actual recovery or mount attestation.
 Planned: encrypted incremental/full snapshots, policy schedules, compression/deduplication, repository catalog and browsing, file/folder restoration, integrity checks, retention, local/NAS/S3/B2/WebDAV/other qualified storage, remote replication, bandwidth controls, import/export/migration, device agents, centralized jobs, audit, application-consistent database/container backup and system recovery.
 Signature roadmap: Recovery Assurance (actual restore drills), Protection Mesh (workload coverage), Recovery Timeline, Resilience Vault (protected retention, independent copies), Application-Aware Recovery, Recovery Passport (portable authenticated manifest without plaintext credentials), Intelligent Protection (capacity and coverage alerts), local-first AI Recovery Assistant (redacted diagnostics, no autonomous destructive actions).
@@ -15,3 +15,7 @@ Native synthetic recovery now verifies Linux file and directory permission bits,
 Recovery Passport initial document codec and detached Ed25519 verification implemented. Resource binding, signature, schema and freshness checked against a caller-supplied trusted public key. No production key custody, signer enrollment, actual engine receipt integration or authorization is implemented.
 
 Secondary engine synthetic qualification harness: Restic encrypted snapshot, full data check, wrong-password rejection, fresh-cache restore; Rclone non-destructive local copy, download check, exact content and modified-destination rejection. Neither is a native production adapter or qualified remote backend.
+
+Fidelity record (`internal/fidelity`, Linux): an engine-independent description of a file tree, with hazard reporting, attribute and access-list repair, and exact comparison after a restore. See [testing](TESTING.md) for what Kopia loses without it. Not yet connected to a production backup job.
+
+A complete, successful Kopia qualification receipt can now be turned into a Recovery Passport. An incomplete receipt is refused. Signing still needs an approved external signer.
