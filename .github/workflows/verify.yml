@@ -17,3 +17,36 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -v
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.10'
+          cache: false
+      - run: |
+          test -z "$(gofmt -l internal)"
+          go vet ./...
+          go test -race -cover ./...
+      - name: Verify pinned Kopia artifact and run native recovery drill
+        run: |
+          set -eu
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          curl --fail --location --silent --show-error --max-time 60 https://github.com/kopia/kopia/releases/download/v0.23.1/kopia-0.23.1-linux-x64.tar.gz -o "$d/kopia.tar.gz"
+          printf '%s  %s\n' 416d0f84a3dbb321a8b2d8f0997b1a0a6e915babe79ee76fa6e4d2bd1e1c5178 "$d/kopia.tar.gz" | sha256sum -c -
+          tar -xOf "$d/kopia.tar.gz" kopia-0.23.1-linux-x64/kopia > "$d/kopia"
+          printf '%s  %s\n' e306c3d48b47756912928738241baffe68d1a8a16ab804ab3fbabd725a61df7f "$d/kopia" | sha256sum -c -
+          chmod 700 "$d/kopia"
+          GC_TEST_KOPIA_BINARY="$d/kopia" go test -race -count=1 -v ./internal/engine
+      - name: Verify secondary engine artifacts and exercise isolated recovery and transfer
+        run: |
+          set -eu
+          d=$(mktemp -d)
+          trap 'rm -rf -- "$d"' EXIT
+          curl --fail --location --silent --show-error --max-time 60 https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_linux_amd64.bz2 -o "$d/restic.bz2"
+          curl --fail --location --silent --show-error --max-time 60 https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-linux-amd64.zip -o "$d/rclone.zip"
+          printf '%s  %s\n' 0ccd9fa7885074a24603b051e01bf9bd8b5e45d6a1791e9d9887e9e9372107f7 "$d/restic.bz2" | sha256sum -c -
+          printf '%s  %s\n' 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31 "$d/rclone.zip" | sha256sum -c -
+          bzip2 -dc "$d/restic.bz2" > "$d/restic"
+          unzip -p "$d/rclone.zip" rclone-v1.76.1-linux-amd64/rclone > "$d/rclone"
+          chmod 700 "$d/restic" "$d/rclone"
+          python tools/secondary_engine_drill.py restic "$d/restic"
+          python tools/secondary_engine_drill.py rclone "$d/rclone"
