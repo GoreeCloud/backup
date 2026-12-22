@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.9. Last edited: 2026-12-22T09:37:07+00:00.
+Internal document revision: rev.10. Last edited: 2026-12-22T10:05:01+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -60,3 +60,9 @@ With `GC_TEST_KOPIA_BINARY` set, `./internal/engine` also runs the contract with
 `go test -race ./internal/drive` describes hardware with small files, so it needs no drive: unplugged, swapped, copied, reformatted, read-only and internal disks, encrypted and combined volumes, network folders, and answers that disagree. Checking real hardware is optional and read-only; see [drives](DRIVES.md).
 
 Observed December 22, 2026 on two Linux computers: a USB drive was recognized; a second USB drive was not accepted in its place, in either direction; folders on internal disks could not be enrolled; and network and in-memory folders were refused.
+
+## Vouching for a drive on another computer
+
+`go test -race ./internal/vouch` needs no network. It covers old, forged, altered and misdirected answers, silence, files planted by the asking computer, and a network folder that keeps showing old contents.
+
+Observed December 22, 2026 between two Linux computers, through an SFTP network folder served by rclone 1.76.0 with its default folder memory: three checks in a row were confirmed in about 15 seconds each, on a link that was busy with other work, and an answer checked against a different key was rejected. The first version of this check failed there, because the answer stayed invisible. That is why each question now comes with several folders.

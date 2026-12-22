@@ -1,6 +1,6 @@
 # Features
 
-Internal document revision: rev.9. Last edited: 2026-12-22T09:37:07+00:00.
+Internal document revision: rev.10. Last edited: 2026-12-22T10:05:01+00:00.
 Implemented, locally testable reference logic: recovery-evidence classification (missing, failed, stale, verified), snapshot binding and supplied destination-observation eligibility. No actual recovery or mount attestation.
 Planned: encrypted incremental/full snapshots, policy schedules, compression/deduplication, repository catalog and browsing, file/folder restoration, integrity checks, retention, local/NAS/S3/B2/WebDAV/other qualified storage, remote replication, bandwidth controls, import/export/migration, device agents, centralized jobs, audit, application-consistent database/container backup and system recovery.
 Signature roadmap: Recovery Assurance (actual restore drills), Protection Mesh (workload coverage), Recovery Timeline, Resilience Vault (protected retention, independent copies), Application-Aware Recovery, Recovery Passport (portable authenticated manifest without plaintext credentials), Intelligent Protection (capacity and coverage alerts), local-first AI Recovery Assistant (redacted diagnostics, no autonomous destructive actions).
@@ -22,4 +22,6 @@ A complete, successful Kopia qualification receipt can now be turned into a Reco
 
 Backup job contract (`internal/job`, Linux): versioned job documents, an engine interface, refusal before writing, change detection, verified completion and proven recovery. See [jobs](JOBS.md). No scheduler or production engine adapter exists yet.
 
-Drive identification (`internal/drive`, Linux): recognizes an enrolled USB drive by file system and hardware identity, and rejects unplugged, swapped, copied, internal and read-only destinations. Network folders are refused. See [drives](DRIVES.md).
+Drive identification (`internal/drive`, Linux): recognizes an enrolled USB drive by file system and hardware identity, and rejects unplugged, swapped, copied, internal and read-only destinations. See [drives](DRIVES.md).
+
+Vouching for a drive on another computer (`internal/vouch`, Linux): a one-time question placed in the network folder and a signed answer from the computer that holds the drive. See [drives](DRIVES.md). No service or key management exists yet.
