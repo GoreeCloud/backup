@@ -56,6 +56,14 @@ type Observer interface {
 	Observe(ctx context.Context) (recovery.DestinationObservation, error)
 }
 
+// Pauser stops whatever writes to the source while it is read, and starts it
+// again. Both may be called more than once.
+type Pauser interface {
+	Pause(ctx context.Context) error
+	// Resume must work after a run was stopped, so it gets no context.
+	Resume() error
+}
+
 // Spec is one versioned backup job. Identifiers are opaque: no paths or names.
 type Spec struct {
 	Version       int    `json:"version"`
@@ -130,6 +138,8 @@ const (
 	SourceUnreadable   Reason = "source-unreadable"
 	LossNotAccepted    Reason = "loss-not-accepted"
 	SourceChanged      Reason = "source-changed"
+	NotPaused          Reason = "not-paused"
+	PauseTooLong       Reason = "pause-too-long"
 	EngineFailed       Reason = "engine-failed"
 	IncompleteBackup   Reason = "incomplete-backup" // The engine left something out.
 	VerificationFailed Reason = "verification-failed"
@@ -165,6 +175,11 @@ type Result struct {
 	Files          int                         `json:"files"`
 	Bytes          int64                       `json:"bytes"`
 	Hazards        map[fidelity.HazardKind]int `json:"hazards,omitempty"`
+	// PausedSeconds is how long the source was paused, in all attempts.
+	PausedSeconds int `json:"paused_seconds,omitempty"`
+	// StillPaused means that the last attempt to resume failed. The backup itself
+	// may be good.
+	StillPaused bool `json:"still_paused,omitempty"`
 	// Unfinished lists snapshots this run made but cannot vouch for.
 	Unfinished []string `json:"unfinished,omitempty"`
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -108,11 +109,20 @@ func jobUnits(c Config, program, config, at, zone string) ([]unit, error) {
 		return nil, err
 	}
 	name := "gc-backup-" + c.JobID
-	after := ""
+	resume, err := command(program, "resume", "--config", config)
+	if err != nil {
+		return nil, err
+	}
+	pauses := slices.ContainsFunc(c.parts(), func(p part) bool { return p.pause != nil })
+	after, stop := "", 180
+	if pauses {
+		// Even if the backup was killed. Resuming may take a few tries.
+		after, stop = "ExecStopPost=-"+resume+"\n", 900
+	}
 	if c.Alert != nil {
 		// Also after a failure or a kill. The minus sign keeps a failed alert
 		// from hiding how the backup itself ended.
-		after = "ExecStopPost=-" + check + "\n"
+		after += "ExecStopPost=-" + check + "\n"
 	}
 	units := []unit{
 		{name + ".service", madeHere + `[Unit]
@@ -121,8 +131,7 @@ Description=GoreeCloud Backup, job ` + c.JobID + `
 [Service]
 Type=oneshot
 ExecStart=` + run + `
-` + after + fmt.Sprintf("TimeoutStartSec=%d\n", c.MaxSeconds+900) + `TimeoutStopSec=180
-Nice=10
+` + after + fmt.Sprintf("TimeoutStartSec=%d\nTimeoutStopSec=%d\n", len(c.parts())*c.MaxSeconds+900, stop) + `Nice=10
 IOSchedulingClass=idle
 UMask=0077
 NoNewPrivileges=yes
@@ -137,6 +146,22 @@ Persistent=true
 [Install]
 WantedBy=timers.target
 `},
+	}
+	if pauses {
+		units = append(units, unit{name + "-resume.service", madeHere + `[Unit]
+Description=Start apps again that a GoreeCloud Backup left paused, job ` + c.JobID + `
+
+[Service]
+Type=oneshot
+ExecStart=` + resume + `
+Restart=on-failure
+RestartSec=60
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
+`})
 	}
 	if c.Alert == nil {
 		return units, nil

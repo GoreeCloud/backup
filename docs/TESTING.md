@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.15. Last edited: 2026-12-22T19:25:18+00:00.
+Internal document revision: rev.16. Last edited: 2026-12-23T17:18:59+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -96,3 +96,11 @@ Not covered: the freeing of space by Kopia's maintenance after a removal.
 Observed December 22, 2026 on one Linux computer with its real user scheduler and a real USB drive, a scratch folder, made-up files and units kept only in memory: the timer started a backup on time; a missing drive and a killed backup each sent one warning; an hourly check in between sent nothing; and the next good backup sent one all-clear.
 
 Not covered: a missed night after the computer was off, weeks of unattended use, and a real message service.
+
+## Several folders, and pausing apps
+
+`go test -race ./internal/job` uses a made-up app that writes whenever it is not paused. It covers when the app is paused and resumed, every way a backup can end, the time limit, and the copy made before the pause. `./internal/app` covers a crash while paused, an app that does not start again, and several folders of which one fails.
+
+Observed December 23, 2026 on one Linux computer with its real user scheduler and a real USB drive, a scratch folder and a made-up service that wrote to its folder 20 times a second: two backups succeeded with a pause of about two seconds each; after the backup was killed while the service was stopped, the service was running again within seconds; after a simulated power cut, the start-up step started it; and a restore gave an exact earlier state of the file it writes to.
+
+Not covered: a real app, a real database, a real restart of the computer, and a long pause.

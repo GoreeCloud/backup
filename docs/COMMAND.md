@@ -1,6 +1,6 @@
 # The gc-backup command
 
-Internal document revision: rev.4. Last edited: 2026-12-22T19:25:18+00:00.
+Internal document revision: rev.5. Last edited: 2026-12-23T17:18:59+00:00.
 
 **Development version.** It has been tested only with made-up files. Do not rely on it for real data yet. Linux x64 only.
 
@@ -21,8 +21,9 @@ Build: `CGO_ENABLED=0 go build -trimpath ./cmd/gc-backup`. It also needs the rev
 | `alert --config FILE [--max-age 26h]` | Sends a message about a new problem. See [schedule and alerts](SCHEDULE.md) |
 | `schedule --config FILE --at 03:30 --folder FOLDER` | Writes the files for a nightly backup and an hourly check. Turns nothing on |
 | `list --config FILE [--limit 20]` | Lists finished backups, newest first |
-| `recover --config FILE --target FOLDER [--record ID]` | Restores into a new folder. Without `--record`, it uses this computer's last good backup |
-| `prune --config FILE [--confirm CODE]` | Shows which old backups would be removed. Removes them only with the code it printed. See [removing old backups](RETENTION.md) |
+| `recover --config FILE --target FOLDER [--name NAME] [--record ID]` | Restores into a new folder. Without `--record`, it uses this computer's last good backup |
+| `resume --config FILE` | Starts an app again that a stopped backup left paused |
+| `prune --config FILE [--name NAME] [--confirm CODE]` | Shows which old backups would be removed. Removes them only with the code it printed. See [removing old backups](RETENTION.md) |
 
 Exit codes: 0 for success, 1 for a failure or warning, 2 for wrong arguments or settings, 3 when a rule stopped the command before it wrote or removed a backup.
 
@@ -53,6 +54,7 @@ It must not be writable by other accounts. Unknown settings are an error.
 - `cache` holds encrypted parts of the backup, so it must also be on the drive.
 - `passphrase_file` holds one line of at least 20 characters, and only its owner may read it.
 - `alert` is optional and names a program that sends messages. See [schedule and alerts](SCHEDULE.md).
+- `folders` can replace `source`, and `pause` can stop an app during its backup. See [folders and pausing](FOLDERS.md).
 - `retention` is optional and allows old backups to be removed. See [removing old backups](RETENTION.md).
 - `accept` lists losses you agree to, such as `hard-link`. See [jobs](JOBS.md).
 
@@ -107,7 +109,7 @@ The state folder holds the repository identifier, the last attempt, the last goo
 
 - Nothing runs or sends alerts until you set that up. See [schedule and alerts](SCHEDULE.md).
 - Old backups are removed only by hand, with `prune`.
-- One source folder for each settings file. It does not pause applications or databases.
+- Databases are only safe if they are stopped or dumped first. See [folders and pausing](FOLDERS.md).
 - Over a network, each backup has a fixed cost of a few minutes, however small it is.
 - `vouch` serves one repository.
 - Every run reads back its whole backup.

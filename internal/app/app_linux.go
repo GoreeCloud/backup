@@ -49,9 +49,11 @@ const usage = `gc-backup: encrypted backups to an enrolled external drive (devel
   gc-backup schedule --vouch-config FILE --folder FOLDER
                                                    the same for vouch
   gc-backup list     --config FILE [--limit 20]    list finished backups in the repository
-  gc-backup recover  --config FILE --target FOLDER [--record ID]
+  gc-backup recover  --config FILE --target FOLDER [--name NAME] [--record ID]
                                                    restore into a new folder
-  gc-backup prune    --config FILE [--confirm CODE]
+  gc-backup resume   --config FILE                 start apps again that a stopped backup
+                                                   left paused
+  gc-backup prune    --config FILE [--name NAME] [--confirm CODE]
                                                    show which old backups would be
                                                    removed; with the code, remove them
 
@@ -64,7 +66,9 @@ type Config struct {
 	Version        int                   `json:"version"`
 	JobID          string                `json:"job_id"`
 	Computer       string                `json:"computer"`
-	Source         string                `json:"source"`
+	Source         string                `json:"source,omitempty"`  // Either one folder,
+	Folders        []Folder              `json:"folders,omitempty"` // or several with names.
+	Pause          *Pause                `json:"pause,omitempty"`   // Only with source.
 	Repository     string                `json:"repository"`
 	Cache          string                `json:"cache,omitempty"` // On the same drive. In memory for a remote one.
 	State          string                `json:"state"`           // On this computer. No backed-up content.
@@ -114,7 +118,7 @@ func loadConfig(path string) (Config, error) {
 	if c.Version != 1 {
 		return c, errors.New("unsupported settings version")
 	}
-	for name, path := range map[string]string{"source": c.Source, "repository": c.Repository, "cache": c.Cache, "state": c.State, "kopia": c.Kopia, "passphrase_file": c.PassphraseFile} {
+	for name, path := range map[string]string{"repository": c.Repository, "cache": c.Cache, "state": c.State, "kopia": c.Kopia, "passphrase_file": c.PassphraseFile} {
 		if name == "cache" && c.Remote != nil {
 			continue
 		}
@@ -122,10 +126,8 @@ func loadConfig(path string) (Config, error) {
 			return c, fmt.Errorf("%s must be a full path", name)
 		}
 	}
-	for _, other := range append(c.folders(), c.State) {
-		if inside(other, c.Source) || inside(c.Source, other) {
-			return c, errors.New("the source and the backup folders must be separate")
-		}
+	if err := c.validateParts(); err != nil {
+		return c, err
 	}
 	switch local := c.Drive != (drive.Enrollment{}); {
 	case local == (c.Remote != nil):
@@ -149,15 +151,20 @@ func loadConfig(path string) (Config, error) {
 			return c, fmt.Errorf("alert: %w", err)
 		}
 	}
-	return c, c.spec("placeholder").Validate()
+	for _, p := range c.parts() {
+		if err := c.spec(p, "placeholder").Validate(); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
 }
 
 func inside(path, folder string) bool {
 	return path == folder || strings.HasPrefix(path, strings.TrimSuffix(folder, "/")+"/")
 }
 
-// folders are those on the drive.
-func (c Config) folders() []string {
+// onDrive lists the folders that must be on the drive.
+func (c Config) onDrive() []string {
 	if c.Remote != nil {
 		return []string{c.Repository}
 	}
@@ -171,8 +178,8 @@ func (c Config) destinationID() string {
 	return c.Drive.DestinationID
 }
 
-func (c Config) spec(repositoryID string) job.Spec {
-	return job.Spec{Version: job.Version, JobID: c.JobID, DestinationID: c.destinationID(), RepositoryID: repositoryID,
+func (c Config) spec(p part, repositoryID string) job.Spec {
+	return job.Spec{Version: job.Version, JobID: p.jobID, DestinationID: c.destinationID(), RepositoryID: repositoryID,
 		MaxSeconds: c.MaxSeconds, Attempts: c.Attempts, Accept: c.Accept}
 }
 
@@ -279,7 +286,7 @@ func (a *App) Run(ctx context.Context, arguments []string) int {
 	target, record, repositoryID := f.String("target", "", ""), f.String("record", "", ""), f.String("repository-id", "", "")
 	maxAge, limit := f.Duration("max-age", 26*time.Hour, ""), f.Int("limit", 20, "")
 	allowed := map[string][]string{"identify": {"folder", "name"}, "make-key": {"key-file"}, "vouch": {"config"}, "create": {"config"}, "run": {"config"}, "status": {"config", "max-age"},
-		"alert": {"config", "max-age"}, "schedule": {"config", "vouch-config", "folder", "at", "time-zone"}, "prune": {"config", "confirm"}, "list": {"config", "limit", "repository-id"}, "recover": {"config", "target", "record", "repository-id"}}[arguments[0]]
+		"alert": {"config", "max-age"}, "schedule": {"config", "vouch-config", "folder", "at", "time-zone"}, "resume": {"config"}, "prune": {"config", "name", "confirm"}, "list": {"config", "limit", "repository-id"}, "recover": {"config", "name", "target", "record", "repository-id"}}[arguments[0]]
 	bad := allowed == nil || f.Parse(arguments[1:]) != nil || f.NArg() != 0
 	f.Visit(func(x *flag.Flag) {
 		known := false
@@ -315,12 +322,14 @@ func (a *App) Run(ctx context.Context, arguments []string) int {
 		return a.status(c, *maxAge)
 	case "alert":
 		return a.alert(ctx, c, *maxAge)
+	case "resume":
+		return a.resume(c)
 	case "prune":
-		return a.prune(ctx, c, *confirm)
+		return a.prune(ctx, c, *name, *confirm)
 	case "list":
 		return a.list(ctx, c, *repositoryID, *limit)
 	default:
-		return a.recover(ctx, c, *repositoryID, *record, *target)
+		return a.recover(ctx, c, *repositoryID, *name, *record, *target)
 	}
 }
 
@@ -406,7 +415,7 @@ func (a *App) create(ctx context.Context, c Config) int {
 			os.Remove(folder) // Only succeeds while empty.
 		}
 	}
-	for _, folder := range c.folders() {
+	for _, folder := range c.onDrive() {
 		if err := os.Mkdir(folder, 0o700); err == nil {
 			made = append(made, folder)
 		} else if !errors.Is(err, os.ErrExist) {
@@ -414,7 +423,7 @@ func (a *App) create(ctx context.Context, c Config) int {
 			return a.fail(Declined, errors.New("the folder that should hold the backups does not exist; is the drive connected?"))
 		}
 	}
-	if err := a.onDrive(ctx, c, true, c.folders()...); err != nil {
+	if err := a.onDrive(ctx, c, true, c.onDrive()...); err != nil {
 		undo()
 		return a.fail(Declined, err)
 	}
@@ -439,7 +448,7 @@ func (a *App) create(ctx context.Context, c Config) int {
 
 // open checks the drive before it touches the repository.
 func (a *App) open(ctx context.Context, c Config, readOnly bool) (*kopia.Engine, string, error) {
-	folders := c.folders()
+	folders := c.onDrive()
 	if readOnly {
 		folders = folders[:1]
 	}
@@ -463,29 +472,67 @@ func (a *App) run(ctx context.Context, c Config) int {
 	if err := readJSON(c.State, pinFile, &p); err != nil {
 		return a.fail(Declined, errors.New("no repository is known here; use create first"))
 	}
-	attempt := job.Result{Version: job.Version, JobID: c.JobID, State: inProgress, Started: time.Now().UTC()}
+	if !kopia.Busy(c.State) {
+		a.resumeLeft(c) // Whatever happens next, do not leave it paused.
+	}
+	started := time.Now().UTC()
 	e, staging, err := a.open(ctx, c, false)
 	if errors.Is(err, kopia.ErrBusy) {
 		return a.fail(Declined, err) // Leave the history to the run in progress.
 	}
 	if err != nil {
 		// Worth remembering: this is how an unplugged drive shows up in status.
-		attempt.State, attempt.Finished = job.Refused, time.Now().UTC() // Nothing was written yet.
-		switch {
-		case ctx.Err() != nil:
-			attempt.State, attempt.Reason = job.Canceled, job.Stopped
-		case errors.Is(err, errNotOnDrive):
-			attempt.Reason = job.WrongDestination
-		case errors.Is(err, errNoMemory):
-			attempt.Reason = job.UnsafeStaging
-		default:
-			attempt.Reason = job.EngineFailed
+		code := OK
+		for _, of := range c.parts() {
+			code = worse(code, a.finish(c, of, notStarted(ctx, of, started, err), err))
 		}
-		return a.finish(c, attempt, err)
+		return code
 	}
 	defer os.RemoveAll(staging)
 	defer e.Close()
-	if err := writeJSON(c.State, attemptFile, attempt); err != nil {
+	code := OK
+	for _, of := range c.parts() {
+		// One folder that fails must not keep the others from being backed up.
+		code = worse(code, a.runPart(ctx, c, of, p.RepositoryID, e, staging))
+	}
+	return code
+}
+
+// worse combines exit codes: a failure counts for more than a refusal.
+func worse(a, b int) int {
+	if a == OK || b == Problem {
+		return b
+	}
+	return a
+}
+
+// notStarted describes a run that ended before anything was written.
+func notStarted(ctx context.Context, of part, started time.Time, err error) job.Result {
+	r := job.Result{Version: job.Version, JobID: of.jobID, State: job.Refused, Started: started, Finished: time.Now().UTC()}
+	switch {
+	case ctx.Err() != nil:
+		r.State, r.Reason = job.Canceled, job.Stopped
+	case errors.Is(err, errNotOnDrive):
+		r.Reason = job.WrongDestination
+	case errors.Is(err, errNoMemory):
+		r.Reason = job.UnsafeStaging
+	default:
+		r.Reason = job.EngineFailed
+	}
+	return r
+}
+
+func (a *App) runPart(ctx context.Context, c Config, of part, repositoryID string, e job.Engine, staging string) int {
+	if ctx.Err() != nil {
+		return a.finish(c, of, notStarted(ctx, of, time.Now().UTC(), ctx.Err()), ctx.Err())
+	}
+	if err := os.MkdirAll(of.state, 0o700); err != nil {
+		return a.fail(Problem, err)
+	}
+	var before job.Result
+	earlier := readJSON(of.state, attemptFile, &before)
+	attempt := job.Result{Version: job.Version, JobID: of.jobID, State: inProgress, Started: time.Now().UTC()}
+	if err := writeJSON(of.state, attemptFile, attempt); err != nil {
 		return a.fail(Problem, err)
 	}
 	r := job.Runner{Engine: e, Staging: staging}
@@ -494,19 +541,37 @@ func (a *App) run(ctx context.Context, c Config) int {
 	} else {
 		r.Destination = a.observer(c.Repository, c.Drive)
 	}
-	result, err := r.Run(ctx, c.spec(p.RepositoryID), c.Source)
-	return a.finish(c, result, err)
+	if of.pause != nil {
+		r.Pauser, r.MaxPause = a.pauser(of), time.Duration(of.pause.MaxSeconds)*time.Second
+		// After a good backup, little is left to copy during the pause.
+		r.WarmUp = earlier != nil || before.State != job.Succeeded
+	}
+	result, err := r.Run(ctx, c.spec(of, repositoryID), of.source)
+	return a.finish(c, of, result, err)
 }
 
-func (a *App) finish(c Config, result job.Result, cause error) int {
-	saved := writeJSON(c.State, attemptFile, result)
+func (a *App) finish(c Config, of part, result job.Result, cause error) int {
+	saved := os.MkdirAll(of.state, 0o700)
+	if saved == nil {
+		saved = writeJSON(of.state, attemptFile, result)
+	}
+	if result.StillPaused {
+		fmt.Fprintf(a.Err, "gc-backup: %san app could not be started again; try gc-backup resume\n", of.label())
+	}
 	if result.State == job.Succeeded {
 		// Success is only reported once status will also show it.
-		if err := errors.Join(saved, writeJSON(c.State, successFile, result)); err != nil {
+		if err := errors.Join(saved, writeJSON(of.state, successFile, result)); err != nil {
 			return a.fail(Problem, fmt.Errorf("the backup is complete but could not be noted: %w", err))
 		}
-		os.Remove(filepath.Join(c.State, causeFile))
-		fmt.Fprintf(a.Out, "Backup complete: %d files, %s. Record %s\n", result.Files, size(result.Bytes), result.RecordSnapshot)
+		os.Remove(filepath.Join(of.state, causeFile))
+		paused := ""
+		if of.pause != nil {
+			paused = fmt.Sprintf(" Paused for %d seconds.", result.PausedSeconds)
+		}
+		fmt.Fprintf(a.Out, "%sBackup complete: %d files, %s. Record %s.%s\n", of.label(), result.Files, size(result.Bytes), result.RecordSnapshot, paused)
+		if result.StillPaused {
+			return Problem
+		}
 		return OK
 	}
 	// The cause may name private files, and output often ends up in a log.
@@ -514,22 +579,23 @@ func (a *App) finish(c Config, result job.Result, cause error) int {
 	for e := cause; e != nil; e = errors.Unwrap(e) {
 		fmt.Fprintln(&text, e)
 	}
-	writePrivate(c.State, causeFile, []byte(text.String()))
-	fmt.Fprintf(a.Err, "gc-backup: %s\nDetails are in %s in the state folder. They may name private files.\n", explain(result.Reason), causeFile)
-	if result.State == job.Refused {
+	writePrivate(of.state, causeFile, []byte(text.String()))
+	details, _ := filepath.Rel(c.State, filepath.Join(of.state, causeFile))
+	fmt.Fprintf(a.Err, "gc-backup: %s%s\nDetails are in %s in the state folder. They may name private files.\n", of.label(), explain(result.Reason), details)
+	if result.State == job.Refused && !result.StillPaused {
 		return Declined
 	}
 	return Problem
 }
 
 func (a *App) status(c Config, maxAge time.Duration) int {
-	found, last, running := warnings(c, maxAge)
-	found = append(found, alertProblems(c)...)
-	if !running.IsZero() {
-		fmt.Fprintln(a.Out, "A backup is running since "+when(running)+".")
+	now := look(c, maxAge)
+	found := append(now.found, alertProblems(c)...)
+	if !now.running.IsZero() {
+		fmt.Fprintln(a.Out, "A backup is running since "+when(now.running)+".")
 	}
 	if len(found) == 0 {
-		fmt.Fprintf(a.Out, "GoreeCloud Backup OK. Last good backup: %s, %d files, %s\n", when(last.Finished), last.Files, size(last.Bytes))
+		fmt.Fprintf(a.Out, "GoreeCloud Backup OK. Last good backup: %s\n", strings.Join(now.good, "\n  "))
 		return OK
 	}
 	fmt.Fprintln(a.Out, "GoreeCloud Backup WARNING")
@@ -612,13 +678,21 @@ func (a *App) list(ctx context.Context, c Config, given string, limit int) int {
 	return OK
 }
 
-func (a *App) recover(ctx context.Context, c Config, given, record, target string) int {
+func (a *App) recover(ctx context.Context, c Config, given, name, record, target string) int {
 	if !filepath.IsAbs(target) {
 		return a.fail(Usage, errors.New("--target must be the full path of a folder that does not exist yet"))
 	}
+	state := c.State
+	if record == "" || name != "" {
+		p, err := c.part(name)
+		if err != nil {
+			return a.fail(Usage, err)
+		}
+		state = p.state
+	}
 	if record == "" {
 		var last job.Result
-		if err := readJSON(c.State, successFile, &last); err != nil {
+		if err := readJSON(state, successFile, &last); err != nil {
 			return a.fail(Usage, errors.New("choose a backup with --record; list shows them"))
 		}
 		record = last.RecordSnapshot
@@ -632,7 +706,7 @@ func (a *App) recover(ctx context.Context, c Config, given, record, target strin
 	if err != nil {
 		var f *job.Failure
 		if errors.As(err, &f) {
-			writePrivate(c.State, causeFile, []byte(fmt.Sprintln(f, errors.Unwrap(f))))
+			writePrivate(state, causeFile, []byte(fmt.Sprintln(f, errors.Unwrap(f))))
 			fmt.Fprintf(a.Err, "gc-backup: %s\n", explain(f.Reason))
 			if _, err := os.Lstat(target + ".unproven"); err == nil {
 				fmt.Fprintln(a.Err, "The files restored so far are beside the target, in a folder that ends in .unproven. Do not rely on them.")
@@ -649,16 +723,20 @@ func (a *App) recover(ctx context.Context, c Config, given, record, target strin
 }
 
 // prune shows what would be removed, or removes it when given the plan's code.
-func (a *App) prune(ctx context.Context, c Config, confirm string) int {
+func (a *App) prune(ctx context.Context, c Config, name, confirm string) int {
 	if c.Retention == nil {
 		return a.fail(Declined, errors.New("nothing was removed: the settings file has no retention section"))
+	}
+	of, err := c.part(name)
+	if err != nil {
+		return a.fail(Usage, err)
 	}
 	var p pin
 	var last job.Result
 	if err := readJSON(c.State, pinFile, &p); err != nil {
 		return a.fail(Declined, errors.New("nothing was removed: no repository is known here"))
 	}
-	if err := readJSON(c.State, successFile, &last); err != nil {
+	if err := readJSON(of.state, successFile, &last); err != nil {
 		return a.fail(Declined, errors.New("nothing was removed: no good backup is known here"))
 	}
 	r, e, _, done, err := a.reader(ctx, c, "")
@@ -667,7 +745,7 @@ func (a *App) prune(ctx context.Context, c Config, confirm string) int {
 	}
 	finish := done
 	defer func() { finish() }()
-	scope := retention.Scope{RepositoryID: p.RepositoryID, JobID: c.JobID, Computer: c.Computer, Source: c.Source, LastGood: last.RecordSnapshot}
+	scope := retention.Scope{RepositoryID: p.RepositoryID, JobID: of.jobID, Computer: c.Computer, Source: of.source, LastGood: last.RecordSnapshot}
 	plan, err := retention.Make(ctx, e, func(ctx context.Context, id string) (job.RunInfo, error) { return r.Describe(ctx, p.RepositoryID, id) },
 		scope, *c.Retention, time.Now(), time.Local)
 	if err != nil {
@@ -688,7 +766,7 @@ func (a *App) prune(ctx context.Context, c Config, confirm string) int {
 	// Apply check that the repository is still the same.
 	finish()
 	finish = func() {}
-	if err := a.onDrive(ctx, c, true, c.folders()...); err != nil {
+	if err := a.onDrive(ctx, c, true, c.onDrive()...); err != nil {
 		return a.fail(Declined, err)
 	}
 	settings, staging, err := a.kopia(c, false)
@@ -765,6 +843,8 @@ func explain(r job.Reason) string {
 		job.SourceUnreadable:   "part of the source cannot be read",
 		job.LossNotAccepted:    "the source holds something the backup cannot keep as it is; see docs/JOBS.md",
 		job.SourceChanged:      "the source kept changing during the backup",
+		job.NotPaused:          "the app could not be paused",
+		job.PauseTooLong:       "the app was paused for too long, so the backup was given up",
 		job.EngineFailed:       "Kopia could not do its part",
 		job.IncompleteBackup:   "the backup does not hold everything",
 		job.VerificationFailed: "the backup could not be read back",

@@ -1,4 +1,0 @@
-# Objectives
-Protect personal and family data with independent self-hosted infrastructure and portable recovery. Compare Restic, Kopia and Rclone with actual source, issue, license, reliability and performance evidence; evaluate additional candidates only for distinct needs.
-Acceptance: deterministic synthetic restore byte equality; test missing/wrong destination rejection, no silent fallback, independent recovery without central management, partial failure visibility, unauthorized retention rejection, isolated recovery credentials and 3-2-1-1-0 evidence when infrastructure supports it. No speed or coverage claim without measurements.
-Four capability classes: signature recovery workflows; advanced encryption/replication/application consistency; intelligent evidence-based protection diagnostics; optional local-first AI assistance with non-AI continuity.
