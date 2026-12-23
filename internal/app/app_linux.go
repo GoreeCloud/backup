@@ -42,6 +42,12 @@ const usage = `gc-backup: encrypted backups to an enrolled external drive (devel
   gc-backup create   --config FILE                 make the encrypted repository, once
   gc-backup run      --config FILE                 make one backup
   gc-backup status   --config FILE [--max-age 26h] show the last good backup, or a warning
+  gc-backup alert    --config FILE [--max-age 26h] send a warning if there is a new problem
+  gc-backup schedule --config FILE --at 03:30 --folder FOLDER [--time-zone ZONE]
+                                                   write systemd files for a nightly
+                                                   backup and an hourly check
+  gc-backup schedule --vouch-config FILE --folder FOLDER
+                                                   the same for vouch
   gc-backup list     --config FILE [--limit 20]    list finished backups in the repository
   gc-backup recover  --config FILE --target FOLDER [--record ID]
                                                    restore into a new folder
@@ -72,6 +78,8 @@ type Config struct {
 	Remote *Remote          `json:"remote,omitempty"`
 	// Retention is optional. Without it, no backup can be removed.
 	Retention *retention.Policy `json:"retention,omitempty"`
+	// Alert is optional. Without it, only status shows a problem.
+	Alert *Alert `json:"alert,omitempty"`
 }
 
 func readSettings(path string, v any) error {
@@ -136,6 +144,11 @@ func loadConfig(path string) (Config, error) {
 			return c, fmt.Errorf("retention: %w", err)
 		}
 	}
+	if c.Alert != nil {
+		if err := c.Alert.validate(); err != nil {
+			return c, fmt.Errorf("alert: %w", err)
+		}
+	}
 	return c, c.spec("placeholder").Validate()
 }
 
@@ -163,13 +176,63 @@ func (c Config) spec(repositoryID string) job.Spec {
 		MaxSeconds: c.MaxSeconds, Attempts: c.Attempts, Accept: c.Accept}
 }
 
+const (
+	privatePrefix = "gc-backup-"
+	// privateGrace is far longer than it takes to lock a new folder.
+	privateGrace = time.Minute
+)
+
+// private makes a folder in memory. First it removes those of commands that were
+// killed, which would otherwise stay until a restart. A folder is locked while
+// its command runs, and the kernel drops the lock however that ends.
+func (a *App) private() (string, error) {
+	entries, err := os.ReadDir(a.Runtime)
+	if err != nil {
+		return "", err
+	}
+	for _, x := range entries {
+		info, err := x.Info()
+		if err != nil || !info.IsDir() || !strings.HasPrefix(x.Name(), privatePrefix) || time.Since(info.ModTime()) < privateGrace {
+			continue
+		}
+		path := filepath.Join(a.Runtime, x.Name())
+		if f, err := lockFolder(path); err == nil {
+			os.RemoveAll(path)
+			f.Close()
+		}
+	}
+	folder, err := os.MkdirTemp(a.Runtime, privatePrefix)
+	if err != nil {
+		return "", err
+	}
+	f, err := lockFolder(folder)
+	if err != nil {
+		os.RemoveAll(folder)
+		return "", err
+	}
+	a.memory = append(a.memory, f)
+	return folder, nil
+}
+
+func lockFolder(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
 // kopia makes the settings and a private folder in memory. A restore keeps the
 // cache there because the drive may be read-only, and a remote drive because a
 // cache behind a network is slower than none.
 func (a *App) kopia(c Config, readOnly bool) (kopia.Settings, string, error) {
 	s := kopia.Settings{Binary: c.Kopia, Repository: c.Repository, State: c.State, Cache: c.Cache, Computer: c.Computer,
 		Passphrase: kopia.PassphraseFile(c.PassphraseFile), ReadOnly: readOnly}
-	staging, err := os.MkdirTemp(a.Runtime, "gc-backup-")
+	staging, err := a.private()
 	if err != nil {
 		return s, "", errNoMemory
 	}
@@ -191,6 +254,7 @@ type App struct {
 	// observer is replaced in tests, which have no USB drive.
 	observer func(folder string, e drive.Enrollment) job.Observer
 	every    time.Duration // Shorter in tests.
+	memory   []*os.File    // Keeps this command's folders in memory locked.
 }
 
 // New returns the command as the program uses it.
@@ -211,10 +275,11 @@ func (a *App) Run(ctx context.Context, arguments []string) int {
 	config, keyFile := f.String("config", "", ""), f.String("key-file", "", "")
 	folder, name := f.String("folder", "", ""), f.String("name", "", "")
 	confirm := f.String("confirm", "", "")
+	vouchFile, at, zone := f.String("vouch-config", "", ""), f.String("at", "", ""), f.String("time-zone", "", "")
 	target, record, repositoryID := f.String("target", "", ""), f.String("record", "", ""), f.String("repository-id", "", "")
 	maxAge, limit := f.Duration("max-age", 26*time.Hour, ""), f.Int("limit", 20, "")
 	allowed := map[string][]string{"identify": {"folder", "name"}, "make-key": {"key-file"}, "vouch": {"config"}, "create": {"config"}, "run": {"config"}, "status": {"config", "max-age"},
-		"prune": {"config", "confirm"}, "list": {"config", "limit", "repository-id"}, "recover": {"config", "target", "record", "repository-id"}}[arguments[0]]
+		"alert": {"config", "max-age"}, "schedule": {"config", "vouch-config", "folder", "at", "time-zone"}, "prune": {"config", "confirm"}, "list": {"config", "limit", "repository-id"}, "recover": {"config", "target", "record", "repository-id"}}[arguments[0]]
 	bad := allowed == nil || f.Parse(arguments[1:]) != nil || f.NArg() != 0
 	f.Visit(func(x *flag.Flag) {
 		known := false
@@ -234,6 +299,8 @@ func (a *App) Run(ctx context.Context, arguments []string) int {
 		return a.makeKey(*keyFile)
 	case "vouch":
 		return a.vouch(ctx, *config)
+	case "schedule":
+		return a.schedule(*config, *vouchFile, *folder, *at, *zone)
 	}
 	c, err := loadConfig(*config)
 	if err != nil {
@@ -246,6 +313,8 @@ func (a *App) Run(ctx context.Context, arguments []string) int {
 		return a.run(ctx, c)
 	case "status":
 		return a.status(c, *maxAge)
+	case "alert":
+		return a.alert(ctx, c, *maxAge)
 	case "prune":
 		return a.prune(ctx, c, *confirm)
 	case "list":
@@ -394,7 +463,7 @@ func (a *App) run(ctx context.Context, c Config) int {
 	if err := readJSON(c.State, pinFile, &p); err != nil {
 		return a.fail(Declined, errors.New("no repository is known here; use create first"))
 	}
-	attempt := job.Result{Version: job.Version, JobID: c.JobID, State: running, Started: time.Now().UTC()}
+	attempt := job.Result{Version: job.Version, JobID: c.JobID, State: inProgress, Started: time.Now().UTC()}
 	e, staging, err := a.open(ctx, c, false)
 	if errors.Is(err, kopia.ErrBusy) {
 		return a.fail(Declined, err) // Leave the history to the run in progress.
@@ -454,31 +523,17 @@ func (a *App) finish(c Config, result job.Result, cause error) int {
 }
 
 func (a *App) status(c Config, maxAge time.Duration) int {
-	var last, attempt job.Result
-	var warnings []string
-	lastErr := readJSON(c.State, successFile, &last)
-	if lastErr != nil {
-		warnings = append(warnings, "no good backup is known")
-	} else if age := time.Since(last.Finished); age > maxAge || age < -time.Hour {
-		warnings = append(warnings, "the last good backup is from "+when(last.Finished))
+	found, last, running := warnings(c, maxAge)
+	found = append(found, alertProblems(c)...)
+	if !running.IsZero() {
+		fmt.Fprintln(a.Out, "A backup is running since "+when(running)+".")
 	}
-	switch err := readJSON(c.State, attemptFile, &attempt); {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		warnings = append(warnings, "the backup history cannot be read")
-	case attempt.State == running && !kopia.Busy(c.State):
-		warnings = append(warnings, "the backup started "+when(attempt.Started)+" was interrupted")
-	case attempt.State == running:
-		fmt.Fprintln(a.Out, "A backup is running since "+when(attempt.Started)+".")
-	case attempt.State != job.Succeeded:
-		warnings = append(warnings, "the backup of "+when(attempt.Started)+" did not succeed: "+explain(attempt.Reason))
-	}
-	if len(warnings) == 0 {
+	if len(found) == 0 {
 		fmt.Fprintf(a.Out, "GoreeCloud Backup OK. Last good backup: %s, %d files, %s\n", when(last.Finished), last.Files, size(last.Bytes))
 		return OK
 	}
 	fmt.Fprintln(a.Out, "GoreeCloud Backup WARNING")
-	for _, w := range warnings {
+	for _, w := range found {
 		fmt.Fprintln(a.Out, "  - "+w)
 	}
 	return Problem

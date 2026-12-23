@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.14. Last edited: 2026-12-22T18:01:02+00:00.
+Internal document revision: rev.15. Last edited: 2026-12-22T19:25:18+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -88,3 +88,11 @@ With `GC_TEST_KOPIA_BINARY` set, the tests of `./internal/kopia` and `./internal
 Observed December 22, 2026 between two Linux computers, with a real USB drive reached through an SFTP network folder, made-up files, a scratch folder and a throwaway key: a repository was created; three backups succeeded; one was removed with `prune`; the last one was restored with identical content; and with `vouch` stopped, a backup was refused and a restore still worked. A backup of 3 MB took about two minutes. With the cache on the drive it had taken six to seven, which is why it now stays in memory.
 
 Not covered: the freeing of space by Kopia's maintenance after a removal.
+
+## Schedule and alerts
+
+`go test ./internal/app` covers when a message is sent, repeated, held back or tried again, and has systemd itself check the written files if `systemd-analyze` is present.
+
+Observed December 22, 2026 on one Linux computer with its real user scheduler and a real USB drive, a scratch folder, made-up files and units kept only in memory: the timer started a backup on time; a missing drive and a killed backup each sent one warning; an hourly check in between sent nothing; and the next good backup sent one all-clear.
+
+Not covered: a missed night after the computer was off, weeks of unattended use, and a real message service.

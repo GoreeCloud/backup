@@ -1,6 +1,6 @@
 # Drive identification
 
-Internal document revision: rev.3. Last edited: 2026-12-22T18:01:02+00:00.
+Internal document revision: rev.4. Last edited: 2026-12-22T19:25:18+00:00.
 
 `internal/drive` (Linux) lets a [backup job](JOBS.md) prove that a folder is on the enrolled external drive. `gc-backup identify` makes the enrollment; see [the command](COMMAND.md).
 
@@ -57,6 +57,6 @@ One answer proves that both computers see the same folder, that it is on the enr
 
 **Trust.** The computer with the drive does not trust the one that asks: it signs only its own findings plus a number of fixed form, ignores links, pipes and unknown files, and limits the work per pass. A compromised computer with the drive could lie, so this protects against mistakes and altered answers, not against that.
 
-**Not built:** an installed service, and replacing a key. The key is a private file; anyone who can read it can confirm a drive that is not there.
+**Not built:** replacing a key. The key is a private file; anyone who can read it can confirm a drive that is not there.
 
 To check two real computers, use a scratch folder that contains `repository` and `gc-vouch`, never a real backup. On the computer with the drive, run `TestAcrossComputers` with `GC_TEST_VOUCH_ROLE=vouch`, `GC_TEST_VOUCH_FOR=120s` and `GC_TEST_VOUCH_REPOSITORY`. It prints a public key that is valid only for that run. On the other computer, use `GC_TEST_VOUCH_ROLE=ask` with that key in `GC_TEST_VOUCH_KEY`.

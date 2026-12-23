@@ -1,6 +1,6 @@
 # The gc-backup command
 
-Internal document revision: rev.3. Last edited: 2026-12-22T18:01:02+00:00.
+Internal document revision: rev.4. Last edited: 2026-12-22T19:25:18+00:00.
 
 **Development version.** It has been tested only with made-up files. Do not rely on it for real data yet. Linux x64 only.
 
@@ -18,6 +18,8 @@ Build: `CGO_ENABLED=0 go build -trimpath ./cmd/gc-backup`. It also needs the rev
 | `create --config FILE` | Makes the encrypted repository, once, and prints its identifier |
 | `run --config FILE` | Makes one backup |
 | `status --config FILE [--max-age 26h]` | Shows the last good backup, or a warning if one failed, was interrupted or is late |
+| `alert --config FILE [--max-age 26h]` | Sends a message about a new problem. See [schedule and alerts](SCHEDULE.md) |
+| `schedule --config FILE --at 03:30 --folder FOLDER` | Writes the files for a nightly backup and an hourly check. Turns nothing on |
 | `list --config FILE [--limit 20]` | Lists finished backups, newest first |
 | `recover --config FILE --target FOLDER [--record ID]` | Restores into a new folder. Without `--record`, it uses this computer's last good backup |
 | `prune --config FILE [--confirm CODE]` | Shows which old backups would be removed. Removes them only with the code it printed. See [removing old backups](RETENTION.md) |
@@ -50,6 +52,7 @@ It must not be writable by other accounts. Unknown settings are an error.
 - The folder that will hold `repository` and `cache` must already exist on the drive. If it is missing, `create` assumes that the drive is not connected.
 - `cache` holds encrypted parts of the backup, so it must also be on the drive.
 - `passphrase_file` holds one line of at least 20 characters, and only its owner may read it.
+- `alert` is optional and names a program that sends messages. See [schedule and alerts](SCHEDULE.md).
 - `retention` is optional and allows old backups to be removed. See [removing old backups](RETENTION.md).
 - `accept` lists losses you agree to, such as `hard-link`. See [jobs](JOBS.md).
 
@@ -72,7 +75,7 @@ A folder that is reached over the network says nothing about the disk behind it.
    }
    ```
 
-4. Keep `gc-backup vouch --config FILE` running, for example as a user service of systemd. It speaks up only when it stops or starts being able to answer.
+4. Keep `gc-backup vouch --config FILE` running, for example with `gc-backup schedule --vouch-config FILE --folder FOLDER`. It speaks up only when it stops or starts being able to answer.
 
 **On the computer to back up**, use the settings above, but without `drive` and `cache`. Add this instead:
 
@@ -98,12 +101,13 @@ The repository folder must belong to the account that runs the command. On a new
 
 ## What it keeps on the computer
 
-The state folder holds the repository identifier, the last attempt, the last good backup and, after a problem, `last-problem.txt` and `last-kopia-error.txt`. Only these two may name private files. Normal output never does, so it is safe in a log. Temporary records stay in memory.
+The state folder holds the repository identifier, the last attempt, the last good backup and, after a problem, `last-problem.txt` and `last-kopia-error.txt`. Only these two may name private files. Normal output never does, so it is safe in a log. Temporary records stay in memory. If a command is killed, the next one removes what it left there.
 
 ## Limits
 
-- No schedule and no alerts. Old backups are removed only by hand, with `prune`.
+- Nothing runs or sends alerts until you set that up. See [schedule and alerts](SCHEDULE.md).
+- Old backups are removed only by hand, with `prune`.
 - One source folder for each settings file. It does not pause applications or databases.
 - Over a network, each backup has a fixed cost of a few minutes, however small it is.
-- `vouch` serves one repository. No service file is installed for it.
+- `vouch` serves one repository.
 - Every run reads back its whole backup.
