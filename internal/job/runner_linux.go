@@ -31,10 +31,18 @@ type Runner struct {
 	// Staging is an existing private folder in memory. Records name files, so
 	// they must not reach a disk outside the encrypted repository.
 	Staging string
+	// Pauser is optional. Without one, pause anything that writes to the source
+	// before Run; a change is detected, not merged.
+	Pauser Pauser
+	// MaxPause ends the attempt, not only the pause: a longer pause would do more
+	// harm than a missed backup.
+	MaxPause time.Duration
+	// WarmUp first copies the source while it is in use, so that the pause only
+	// has to cover what changed since. That copy is never relied on.
+	WarmUp bool
 }
 
 // Run makes one backup of source. Only a Succeeded result may be relied on.
-// Pause anything that writes to source first; a change is detected, not merged.
 func (r Runner) Run(ctx context.Context, spec Spec, source string) (Result, error) {
 	result := Result{Version: Version, JobID: spec.JobID, RunID: randomID(), Started: time.Now().UTC()}
 	if err := spec.Validate(); err != nil {
@@ -112,34 +120,97 @@ func (r Runner) checkDestination(ctx context.Context, spec Spec) *Failure {
 	return nil
 }
 
-func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *Result) (wrote bool, _ *Failure) {
-	before, f := captureSource(ctx, source)
-	if f != nil {
+// warmUp copies the source while it is in use. The same rules decide whether
+// anything may be written at all.
+func (r Runner) warmUp(ctx context.Context, spec Spec, source string, result *Result) (wrote bool, _ *Failure) {
+	seen, f := captureSource(ctx, source)
+	if f == nil {
+		f = accepted(seen, spec)
+	}
+	if f != nil && f.Reason != SourceChanged {
 		return false, f
 	}
-	hazards := before.Hazards()
-	result.Hazards = count(hazards)
-	result.Files, result.Bytes = totals(before)
-	for _, h := range hazards {
+	got, err := r.Engine.BackUp(ctx, source, result.RunID)
+	if opaque.MatchString(got.ID) {
+		result.Unfinished = append(result.Unfinished, got.ID)
+	}
+	if ctx.Err() != nil {
+		return true, &Failure{EngineFailed, err}
+	}
+	return true, nil // Any other error may come from the source being in use.
+}
+
+func accepted(r fidelity.Record, spec Spec) *Failure {
+	for _, h := range r.Hazards() {
 		if !slices.Contains(spec.Accept, h.Kind) {
-			return false, &Failure{LossNotAccepted, nil}
+			return &Failure{LossNotAccepted, nil}
 		}
+	}
+	return nil
+}
+
+// readPaused makes the snapshot of the files. The source is paused for exactly as
+// long as it is being read, and always resumed, whatever happens on the way.
+func (r Runner) readPaused(ctx context.Context, spec Spec, source string, result *Result) (_ fidelity.Record, tree string, wrote bool, f *Failure) {
+	if r.Pauser == nil {
+		return r.read(ctx, spec, source, result)
+	}
+	began := time.Now()
+	defer func() {
+		result.StillPaused = r.Pauser.Resume() != nil
+		result.PausedSeconds += int(time.Since(began).Round(time.Second).Seconds())
+	}()
+	limited, cancel := context.WithTimeout(ctx, r.MaxPause)
+	defer cancel()
+	defer func() {
+		if f != nil && limited.Err() != nil { // Run still reports a stop as such.
+			f = &Failure{PauseTooLong, f}
+		}
+	}()
+	if err := r.Pauser.Pause(limited); err != nil {
+		return fidelity.Record{}, "", false, &Failure{NotPaused, err}
+	}
+	return r.read(limited, spec, source, result)
+}
+
+func (r Runner) read(ctx context.Context, spec Spec, source string, result *Result) (_ fidelity.Record, tree string, wrote bool, _ *Failure) {
+	var none fidelity.Record
+	before, f := captureSource(ctx, source)
+	if f != nil {
+		return none, "", false, f
+	}
+	result.Hazards = count(before.Hazards())
+	result.Files, result.Bytes = totals(before)
+	if f := accepted(before, spec); f != nil {
+		return none, "", false, f
 	}
 
 	tree, stored := r.store(ctx, source, before, result)
 	if stored != nil && stored.Reason != IncompleteBackup {
-		return true, stored
+		return none, "", true, stored
 	}
 	after, f := captureSource(ctx, source)
 	if f != nil {
-		return true, f
+		return none, "", true, f
 	}
 	if len(fidelity.Diff(before, after)) != 0 {
-		return true, &Failure{SourceChanged, nil} // Also explains a different count.
+		return none, "", true, &Failure{SourceChanged, nil} // Also explains a different count.
 	}
-	if stored != nil {
-		return true, stored
+	return before, tree, true, stored
+}
+
+func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *Result) (wrote bool, _ *Failure) {
+	if r.Pauser != nil && r.WarmUp && result.Attempts == 1 {
+		if wrote, f := r.warmUp(ctx, spec, source, result); f != nil {
+			return wrote, f
+		}
+		wrote = true
 	}
+	before, tree, began, f := r.readPaused(ctx, spec, source, result)
+	if wrote = wrote || began; f != nil {
+		return wrote, f
+	}
+	// The source is in use again. Nothing from here on reads it.
 
 	folder, err := os.MkdirTemp(r.Staging, "run-")
 	if err != nil {

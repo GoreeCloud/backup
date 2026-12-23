@@ -98,7 +98,7 @@ func (b *bench) save() {
 func (b *bench) runContext(ctx context.Context, arguments ...string) int {
 	b.out.Reset()
 	b.err.Reset()
-	a := &App{Out: &b.out, Err: &b.err, Runtime: b.runtime, observer: func(folder string, e drive.Enrollment) job.Observer { return observer{folder, e, b.see} }}
+	a := &App{Out: &b.out, Err: &b.err, Runtime: b.runtime, every: 10 * time.Millisecond, observer: func(folder string, e drive.Enrollment) job.Observer { return observer{folder, e, b.see} }}
 	return a.Run(ctx, append(arguments[:1:1], append([]string{"--config", b.file}, arguments[1:]...)...))
 }
 

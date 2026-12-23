@@ -42,26 +42,44 @@ type alerted struct {
 	Failed   bool      `json:"failed"`   // The last message could not be sent.
 }
 
-// warnings lists what is wrong with the backups. running is set during a backup.
-func warnings(c Config, maxAge time.Duration) (found []string, last job.Result, running time.Time) {
-	if err := readJSON(c.State, successFile, &last); err != nil {
-		found = append(found, "no good backup is known")
-	} else if age := time.Since(last.Finished); age > maxAge || age < -time.Hour {
-		found = append(found, "the last good backup is from "+when(last.Finished))
+// condition is what is known about all backups of one settings file.
+type condition struct {
+	found   []string  // What is wrong.
+	good    []string  // The last good backup of each folder.
+	running time.Time // Set during a backup.
+}
+
+func look(c Config, maxAge time.Duration) condition {
+	var now condition
+	busy := kopia.Busy(c.State)
+	for _, of := range c.parts() {
+		wrong := func(text string) { now.found = append(now.found, of.label()+text) }
+		var last job.Result
+		if err := readJSON(of.state, successFile, &last); err != nil {
+			wrong("no good backup is known")
+		} else {
+			now.good = append(now.good, fmt.Sprintf("%s%s, %d files, %s", of.label(), when(last.Finished), last.Files, size(last.Bytes)))
+			if age := time.Since(last.Finished); age > maxAge || age < -time.Hour {
+				wrong("the last good backup is from " + when(last.Finished))
+			}
+		}
+		var attempt job.Result
+		switch err := readJSON(of.state, attemptFile, &attempt); {
+		case errors.Is(err, os.ErrNotExist):
+		case err != nil:
+			wrong("the backup history cannot be read")
+		case attempt.State == inProgress && !busy:
+			wrong("the backup started " + when(attempt.Started) + " was interrupted")
+		case attempt.State == inProgress:
+			now.running = attempt.Started
+		case attempt.State != job.Succeeded:
+			wrong("the backup of " + when(attempt.Started) + " did not succeed: " + explain(attempt.Reason))
+		}
+		if since, paused := pausedSince(of); paused && !busy {
+			wrong("an app may still be paused since " + when(since))
+		}
 	}
-	var attempt job.Result
-	switch err := readJSON(c.State, attemptFile, &attempt); {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
-		found = append(found, "the backup history cannot be read")
-	case attempt.State == inProgress && !kopia.Busy(c.State):
-		found = append(found, "the backup started "+when(attempt.Started)+" was interrupted")
-	case attempt.State == inProgress:
-		running = attempt.Started
-	case attempt.State != job.Succeeded:
-		found = append(found, "the backup of "+when(attempt.Started)+" did not succeed: "+explain(attempt.Reason))
-	}
-	return found, last, running
+	return now
 }
 
 // alertProblems lists what is wrong with the alerts themselves.
@@ -107,16 +125,20 @@ func (a *App) alert(ctx context.Context, c Config, maxAge time.Duration) int {
 	}
 	now := time.Now().UTC()
 	last.Checked = now
-	found, good, running := warnings(c, maxAge)
+	if !kopia.Busy(c.State) {
+		a.resumeLeft(c) // A backup that was killed may have left something paused.
+	}
+	seen := look(c, maxAge)
+	found := seen.found
 	// One of several problems going away is not worth a message.
 	news := slices.ContainsFunc(found, func(w string) bool { return !slices.Contains(last.Warnings, w) })
 	var state, text string
 	switch age := now.Sub(last.Sent); {
 	case len(found) > 0 && (news || age >= alertRepeat || age < 0):
 		state, text = "warning", "WARNING\n  - "+strings.Join(found, "\n  - ")+"\n"
-	case len(found) == 0 && len(last.Warnings) > 0 && running.IsZero():
+	case len(found) == 0 && len(last.Warnings) > 0 && seen.running.IsZero():
 		// A backup in progress is not good news yet.
-		state, text = "ok", "OK again\n  Last good backup: "+when(good.Finished)+"\n"
+		state, text = "ok", "OK again\n  Last good backup: "+strings.Join(seen.good, "\n  ")+"\n"
 	}
 	last.Failed = false
 	if state != "" {
@@ -147,22 +169,35 @@ func (l Alert) validate() error {
 }
 
 func (l Alert) send(ctx context.Context, state, text string) error {
-	info, err := os.Stat(l.Program)
+	ctx, cancel := context.WithTimeout(ctx, alertTimeout)
+	defer cancel()
+	if err := helper(ctx, l.Program, state, text); errors.Is(err, errHelper) {
+		return errors.New("the alert program did not send the message")
+	} else if err != nil {
+		return fmt.Errorf("the alert program %w", err)
+	}
+	return nil
+}
+
+var errHelper = errors.New("reported a failure")
+
+// helper runs a program of the owner. Its output is dropped, because it might
+// name private things and would end up in a log.
+func helper(ctx context.Context, program, argument, input string) error {
+	info, err := os.Stat(program)
 	if err != nil {
-		return errors.New("the alert program was not found")
+		return errors.New("was not found")
 	}
 	raw, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || !info.Mode().IsRegular() || int(raw.Uid) != os.Geteuid() && raw.Uid != 0 || info.Mode().Perm()&0o022 != 0 {
-		return errors.New("the alert program can be changed by others")
+		return errors.New("can be changed by others")
 	}
-	ctx, cancel := context.WithTimeout(ctx, alertTimeout)
-	defer cancel()
-	c := exec.CommandContext(ctx, l.Program, state)
-	c.Stdin = strings.NewReader(text)
+	c := exec.CommandContext(ctx, program, argument)
+	c.Stdin = strings.NewReader(input)
 	c.Dir = "/"
 	c.WaitDelay = 5 * time.Second
 	if err := c.Run(); err != nil {
-		return errors.New("the alert program did not send the message")
+		return errHelper
 	}
 	return nil
 }

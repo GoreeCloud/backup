@@ -178,7 +178,7 @@ func setUp(t *testing.T) *fixture {
 	}
 	engine := &fakeEngine{store: t.TempDir(), repository: "repo1"}
 	drive := &fakeDrive{}
-	return &fixture{Runner{engine, drive, staging}, engine, drive,
+	return &fixture{Runner{Engine: engine, Destination: drive, Staging: staging}, engine, drive,
 		Spec{Version: 1, JobID: "job1", DestinationID: "drive1", RepositoryID: "repo1", MaxSeconds: 60, Attempts: 1}, source}
 }
 

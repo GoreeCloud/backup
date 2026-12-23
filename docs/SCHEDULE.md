@@ -1,6 +1,6 @@
 # Schedule and alerts
 
-Internal document revision: rev.1. Last edited: 2026-12-22T19:25:18+00:00.
+Internal document revision: rev.2. Last edited: 2026-12-23T17:18:59+00:00.
 
 **Development version.** Tested only with made-up files.
 
@@ -15,6 +15,7 @@ gc-backup schedule --config FILE --at 03:30 --time-zone America/Chicago --folder
 It turns nothing on. It prints the two commands that do, so that you can read the files first. Without `--time-zone`, it uses the computer's own.
 
 - A night missed because the computer was off is made up when it is back on.
+- If a folder has a `pause` program, the files also start its app again after a killed backup and when the computer starts.
 - `loginctl enable-linger` keeps it running when you are not logged in.
 - Running `schedule` again replaces its own files, for example with another time. It never replaces a file that it did not make.
 - Avoid a time that is skipped or repeated when the clocks change.

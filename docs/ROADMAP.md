@@ -1,8 +1,15 @@
 # Roadmap
-1. High: qualify minimal Kopia snapshot, Restic compatibility and Rclone storage/transfer source with immutable pins, rights, dependency closure, advisories, retained upstream tests, isolated reproducible build and synthetic restore.
-2. High: Go core, versioned API, replaceable adapters, job state and authorization, independent storage identity attestation, safe cancellation and retention. No unqualified writes.
-3. High: encrypted snapshot/restore, integrity and scheduled jobs; prove byte equality, reject missing/wrong storage, no silent fallback, recover without central server.
-4. Normal: original accessible web/native clients and CLI, monitoring, device enrollment, repository explorer and recovery wizard.
-5. High: independent replicas, protected retention, actual restore drills, Recovery Passport, application-aware consistency and recovery dependency order.
-6. Normal: Protection Mesh, Recovery Timeline, capacity/coverage diagnostics, redacted local-first AI; compare Borg, rsync, Zstandard, Btrfs/ZFS, Velero, pgBackRest, disk imaging and SQLite against actual needs; avoid redundant imports.
-7. High: qualify six MIPS contracts, privacy/security, dependency/advisory review, CI, platform tests, reproducibility, independent install, rollback and lifecycle gates. No release/deployment until qualified.
+
+Internal document revision: rev.1. Last edited: 2026-12-23T17:18:59+00:00.
+
+| Phase | Content | Status |
+| --- | --- | --- |
+| 1. Foundation | Evidence rules, safe use of one engine, exact restore, the right drive | Done with made-up data |
+| 2. One computer | The command: back up, check, restore, remove, schedule, alert, pause | Done with made-up data |
+| 3. Two computers | A drive that another computer confirms | Done with made-up data |
+| 4. Trial | Real data beside the interim backups, with the founder's approval; approved icon | Next |
+| 5. Resilience | Second copy elsewhere, restore drills, Recovery Passport, lighter checks | Planned |
+| 6. For the family | Apps with GoreeCloud UI, Identity and Mesh | Planned |
+| 7. More | Other storage, databases without stopping them, coverage and capacity warnings, optional local AI | Planned |
+
+**No release before** phase 4 passed with several weeks of backups and a full restore of each kind of data, a second copy exists, dependencies and security were reviewed, the license notices are complete, and an installation on a computer outside this project worked.

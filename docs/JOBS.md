@@ -1,8 +1,8 @@
 # Backup job contract
 
-Internal document revision: rev.6. Last edited: 2026-12-22T12:40:22+00:00.
+Internal document revision: rev.7. Last edited: 2026-12-23T17:18:59+00:00.
 
-`internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. It is a library: there is no scheduler or service yet. [gc-backup](COMMAND.md) is a development command that uses it. The engine adapter is described in [Kopia repositories](KOPIA.md).
+`internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. [gc-backup](COMMAND.md) uses it. The engine adapter is described in [Kopia repositories](KOPIA.md).
 
 ## A backup succeeds only if
 
@@ -38,7 +38,7 @@ Files are restored to `<target>.unproven`, repaired, and compared with the recor
 ## The caller must still
 
 - hold a lock, so two runs never use one repository at once;
-- pause or snapshot applications and databases first; a detected change is an error, not a consistent copy;
+- supply a way to pause what writes to the source, or pause it first; a detected change is an error, not a consistent copy. With a `Pauser`, the job pauses only while it reads, ends the attempt after `MaxPause`, and always resumes;
 - supply an observer that identifies the real device. [Drive identification](DRIVES.md) does this for USB drives on the same computer, and for a network folder when the computer with the drive vouches for it;
 - leave room in memory for the record of a large tree;
 - treat file ownership as not covered.

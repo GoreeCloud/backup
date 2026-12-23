@@ -1,6 +1,6 @@
-# Changelog
+# Changelogs
 
-Internal document revision: rev.15. Last edited: 2026-12-22T19:25:18+00:00.
+Internal document revision: rev.16. Last edited: 2026-12-23T17:18:59+00:00.
 Unreleased: clean-slate original documentation and offline recovery-evidence and storage eligibility reference rules. No engine import, release or deployment.
 
 Unreleased: opt-in RAM-backed synthetic Kopia backup, 100% content verification, wrong-password rejection and byte-identical restore; no operational integration.
@@ -32,3 +32,5 @@ Unreleased: `gc-backup prune`, which shows which old backups are no longer neede
 Unreleased: `gc-backup` can use a USB drive on another computer, which confirms it with the new `make-key` and `vouch` commands. Nothing is written or removed without that confirmation; restores do not depend on it. For such a drive, Kopia's cache stays in memory.
 
 Unreleased: `gc-backup schedule` writes systemd files for nightly backups, an hourly check and `vouch`, without turning them on. `gc-backup alert` sends each problem once a day through a program of the owner's choice, and `status` warns if that stops working.
+
+Unreleased: several folders in one settings file, each with its own history, and `pause` programs that stop an app only while its files are read. An app is started again after an error, a time limit, a killed backup or a restart. The documents in `docs/` now have the names that every GoreeCloud repository uses.
