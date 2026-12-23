@@ -1,6 +1,6 @@
 # The gc-backup command
 
-Internal document revision: rev.5. Last edited: 2026-12-23T17:18:59+00:00.
+Internal document revision: rev.6. Last edited: 2026-12-23T21:55:10+00:00.
 
 **Development version.** It has been tested only with made-up files. Do not rely on it for real data yet. Linux x64 only.
 
@@ -56,6 +56,7 @@ It must not be writable by other accounts. Unknown settings are an error.
 - `alert` is optional and names a program that sends messages. See [schedule and alerts](SCHEDULE.md).
 - `folders` can replace `source`, and `pause` can stop an app during its backup. See [folders and pausing](FOLDERS.md).
 - `retention` is optional and allows old backups to be removed. See [removing old backups](RETENTION.md).
+- `full_check_days` is optional. See [how much is read back](#how-much-is-read-back).
 - `accept` lists losses you agree to, such as `hard-link`. See [jobs](JOBS.md).
 
 ## A drive on another computer
@@ -91,6 +92,18 @@ Without a confirmation, nothing is written or removed. `list`, `recover` and the
 
 The cache stays in memory. On the drive it would make each step several times slower.
 
+## How much is read back
+
+By default, every backup reads back all of its data. That proves the most, but takes long for a large backup over a network. With
+
+```json
+"full_check_days": 7
+```
+
+a backup reads back only what is new, and all of its data every seven days. `run` and `status` then say when everything was last read back. Old data that gets damaged in between is noticed at the next full check, so choose a number of days that you can accept. The highest is 31.
+
+A full check also happens for the first backup, after a check that failed, and whenever it is unclear what is new.
+
 ## If the computer is lost
 
 You need the drive, the passphrase and the identifier that `create` printed. Keep the last two away from the computer.
@@ -112,4 +125,4 @@ The state folder holds the repository identifier, the last attempt, the last goo
 - Databases are only safe if they are stopped or dumped first. See [folders and pausing](FOLDERS.md).
 - Over a network, each backup has a fixed cost of a few minutes, however small it is.
 - `vouch` serves one repository.
-- Every run reads back its whole backup.
+- Unless `full_check_days` is set, every run reads back its whole backup.

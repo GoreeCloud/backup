@@ -77,6 +77,9 @@ type Config struct {
 	MaxSeconds     int                   `json:"max_seconds"`
 	Attempts       int                   `json:"attempts"`
 	Accept         []fidelity.HazardKind `json:"accept"`
+	// FullCheckDays is optional. Without it, every backup reads back all of its
+	// data. With it, a backup reads back what is new, and all data this often.
+	FullCheckDays int `json:"full_check_days,omitempty"`
 	// Exactly one of these: a drive on this computer, or on another one.
 	Drive  drive.Enrollment `json:"drive,omitzero"`
 	Remote *Remote          `json:"remote,omitempty"`
@@ -141,6 +144,9 @@ func loadConfig(path string) (Config, error) {
 			return c, fmt.Errorf("remote: %w", err)
 		}
 	}
+	if c.FullCheckDays < 0 || c.FullCheckDays > maxFullCheckDays {
+		return c, fmt.Errorf("full_check_days must be between 0 and %d", maxFullCheckDays)
+	}
 	if c.Retention != nil {
 		if err := c.Retention.Validate(); err != nil {
 			return c, fmt.Errorf("retention: %w", err)
@@ -157,6 +163,26 @@ func loadConfig(path string) (Config, error) {
 		}
 	}
 	return c, nil
+}
+
+// maxFullCheckDays limits how long damage to old data can stay unnoticed.
+const maxFullCheckDays = 31
+
+// checked returns the last good backup if this one only has to read back what is
+// new. In any doubt it returns nil, and all data is read back.
+func (c Config) checked(of part, before job.Result, now time.Time) *job.Checked {
+	var good job.Result
+	if c.FullCheckDays == 0 || before.Reason == job.VerificationFailed || readJSON(of.state, successFile, &good) != nil ||
+		good.State != job.Succeeded || good.TreeSnapshot == "" || good.LastFullCheck.IsZero() {
+		return nil
+	}
+	// Two hours less, so that a check is not put off by a day because a backup
+	// started a little earlier than the last time.
+	age := now.Sub(good.LastFullCheck)
+	if age < 0 || age >= time.Duration(c.FullCheckDays)*24*time.Hour-2*time.Hour {
+		return nil
+	}
+	return &job.Checked{TreeSnapshot: good.TreeSnapshot, FullCheck: good.LastFullCheck}
 }
 
 func inside(path, folder string) bool {
@@ -535,7 +561,7 @@ func (a *App) runPart(ctx context.Context, c Config, of part, repositoryID strin
 	if err := writeJSON(of.state, attemptFile, attempt); err != nil {
 		return a.fail(Problem, err)
 	}
-	r := job.Runner{Engine: e, Staging: staging}
+	r := job.Runner{Engine: e, Staging: staging, Checked: c.checked(of, before, time.Now())}
 	if c.Remote != nil {
 		r.Destination = c.Remote.observer(c.Repository)
 	} else {
@@ -568,7 +594,7 @@ func (a *App) finish(c Config, of part, result job.Result, cause error) int {
 		if of.pause != nil {
 			paused = fmt.Sprintf(" Paused for %d seconds.", result.PausedSeconds)
 		}
-		fmt.Fprintf(a.Out, "%sBackup complete: %d files, %s. Record %s.%s\n", of.label(), result.Files, size(result.Bytes), result.RecordSnapshot, paused)
+		fmt.Fprintf(a.Out, "%sBackup complete: %d files, %s. Record %s.%s%s\n", of.label(), result.Files, size(result.Bytes), result.RecordSnapshot, readBack(result), paused)
 		if result.StillPaused {
 			return Problem
 		}
@@ -586,6 +612,14 @@ func (a *App) finish(c Config, of part, result job.Result, cause error) int {
 		return Declined
 	}
 	return Problem
+}
+
+// readBack says what a good backup did not read back. Usually that is nothing.
+func readBack(r job.Result) string {
+	if r.FullCheck || r.LastFullCheck.IsZero() {
+		return ""
+	}
+	return " Read back what is new; all data last on " + when(r.LastFullCheck) + "."
 }
 
 func (a *App) status(c Config, maxAge time.Duration) int {

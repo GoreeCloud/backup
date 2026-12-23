@@ -33,8 +33,14 @@ type Engine interface {
 	// supports cannot be read or stored. If it fails after making a snapshot, it
 	// still returns the identifier.
 	BackUp(ctx context.Context, folder, runID string) (Stored, error)
-	// Verify reads back and checks all data of the given snapshots.
+	// Verify reads back and checks all data of the given snapshots. It must read
+	// the repository itself. A cache would hide damage there.
 	Verify(ctx context.Context, snapshots ...string) error
+	// VerifyNew does the same for record, for every folder listing of tree, and
+	// for those files of tree that the snapshot known does not have. It confirms
+	// that the data of the other files is still present, without reading it. If it
+	// cannot tell them apart, it checks all of tree and returns true.
+	VerifyNew(ctx context.Context, known, tree, record string) (all bool, err error)
 	// TopNames lists the names at the top of a snapshot without restoring it.
 	TopNames(ctx context.Context, snapshot string) ([]string, error)
 	// Restore writes a snapshot to target, which does not exist yet.
@@ -175,6 +181,12 @@ type Result struct {
 	Files          int                         `json:"files"`
 	Bytes          int64                       `json:"bytes"`
 	Hazards        map[fidelity.HazardKind]int `json:"hazards,omitempty"`
+	// TreeSnapshot holds the files. Set only on success.
+	TreeSnapshot string `json:"tree_snapshot,omitempty"`
+	// LastFullCheck is when all data of a backup of this source was last read
+	// back. FullCheck means that this run did so. Both are set only on success.
+	LastFullCheck time.Time `json:"last_full_check,omitzero"`
+	FullCheck     bool      `json:"full_check,omitempty"`
 	// PausedSeconds is how long the source was paused, in all attempts.
 	PausedSeconds int `json:"paused_seconds,omitempty"`
 	// StillPaused means that the last attempt to resume failed. The backup itself

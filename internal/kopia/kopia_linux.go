@@ -585,8 +585,107 @@ func (e *Engine) Verify(ctx context.Context, snapshots ...string) error {
 	if len(snapshots) == 0 || slices.ContainsFunc(snapshots, func(id string) bool { return !opaque.MatchString(id) }) {
 		return errors.New("invalid snapshot identifier") // None would mean all.
 	}
+	if err := e.forget(ctx); err != nil {
+		return err
+	}
 	_, err := e.run(ctx, append([]string{"snapshot", "verify", "--verify-files-percent=100"}, snapshots...)...)
 	return err
+}
+
+// forget empties the cache. Kopia would otherwise check its own copies and
+// report success although the repository is damaged.
+func (e *Engine) forget(ctx context.Context) error {
+	_, err := e.run(ctx, "cache", "clear")
+	return err
+}
+
+// Variables only so that tests can reach them with few files.
+var (
+	// maxNew is where naming each new file stops being worth it.
+	maxNew = 20_000
+	// maxNamed keeps one command well below the limit for its arguments.
+	maxNamed = 1000
+)
+
+// VerifyNew tells files apart by the identifier of their contents. Files with
+// the same one share the same data in the repository.
+func (e *Engine) VerifyNew(ctx context.Context, known, tree, record string) (all bool, _ error) {
+	for _, id := range []string{known, tree, record} {
+		if !opaque.MatchString(id) {
+			return false, errors.New("invalid snapshot identifier")
+		}
+	}
+	if err := e.forget(ctx); err != nil {
+		return false, err
+	}
+	list, err := e.list(ctx)
+	if err != nil {
+		return false, err
+	}
+	old, haveOld, err := e.contents(ctx, list, known)
+	if err != nil {
+		return false, err
+	}
+	now, haveNow, err := e.contents(ctx, list, tree)
+	if err != nil {
+		return false, err
+	}
+	var added []string
+	for id := range now {
+		if !old[id] {
+			added = append(added, id)
+		}
+	}
+	if !haveOld || !haveNow || len(added) > maxNew {
+		return true, e.Verify(ctx, tree, record)
+	}
+	slices.Sort(added)
+	// Without a percentage, this reads the folder listings and looks up the rest.
+	if _, err := e.run(ctx, "snapshot", "verify", "--verify-files-percent=0", tree); err != nil {
+		return false, err
+	}
+	for first := true; first || len(added) > 0; first = false {
+		n := min(len(added), maxNamed)
+		arguments := []string{"snapshot", "verify", "--verify-files-percent=100", record}
+		for _, id := range added[:n] {
+			arguments = append(arguments, "--file-id="+id)
+		}
+		if _, err := e.run(ctx, arguments...); err != nil {
+			return false, err
+		}
+		added = added[n:]
+	}
+	return false, nil
+}
+
+var object = regexp.MustCompile("^[A-Za-z]{0,8}[0-9a-f]{32,128}$")
+
+// contents returns the identifiers of all file contents in a snapshot. It returns
+// false if the snapshot is gone or its listing does not add up.
+func (e *Engine) contents(ctx context.Context, list []snapshot, id string) (map[string]bool, bool, error) {
+	i := slices.IndexFunc(list, func(s snapshot) bool { return s.ID == id })
+	if i < 0 {
+		return nil, false, nil
+	}
+	b, err := e.run(ctx, "ls", "--recursive", "--show-object-id", id)
+	if err != nil {
+		return nil, false, err
+	}
+	found, entries := map[string]bool{}, 0
+	for line := range strings.Lines(string(b)) {
+		// A line is an identifier and a path that starts with the snapshot. Any
+		// other line is the rest of a name with a line break in it.
+		o, path, ok := strings.Cut(line, " ")
+		if !ok || !object.MatchString(o) || !strings.HasPrefix(strings.TrimLeft(path, " "), id+"/") {
+			continue
+		}
+		entries++
+		if !strings.HasPrefix(strings.TrimLeft(o, "I"), "k") { // Kopia's mark for a folder.
+			found[o] = true
+		}
+	}
+	s := list[i].Root.Summary
+	return found, entries == s.Files+s.Links+s.Folders-1, nil
 }
 
 // Restore writes a snapshot to a folder that does not exist yet.

@@ -1,6 +1,6 @@
 # Several folders, and pausing apps
 
-Internal document revision: rev.1. Last edited: 2026-12-23T17:18:59+00:00.
+Internal document revision: rev.2. Last edited: 2026-12-23T21:55:10+00:00.
 
 **Development version.** Tested only with made-up files and a made-up app.
 
@@ -40,7 +40,7 @@ esac
 
 For a database, stop it, or let `pause` write a dump into the folder. Copying the files of a database while it runs does not give a usable backup.
 
-**The pause is short.** The app is only stopped while its files are read. Writing the record and reading the backup back happen after it is running again. Before the first backup, and after one that failed, the folder is first copied while the app is still running, so that the pause only has to cover what changed since.
+**The pause is short.** The app is only stopped while its files are read. They are also read once just before the pause, so that during it only files touched since then have to be compared again; see [jobs](JOBS.md#reading-a-source-while-its-app-is-paused). Writing the record and reading the backup back happen after it is running again. Before the first backup, and after one that failed, the folder is first copied while the app is still running, so that the pause only has to cover what changed since.
 
 **The app always comes back:**
 

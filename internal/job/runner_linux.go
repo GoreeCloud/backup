@@ -40,6 +40,15 @@ type Runner struct {
 	// WarmUp first copies the source while it is in use, so that the pause only
 	// has to cover what changed since. That copy is never relied on.
 	WarmUp bool
+	// Checked is optional. With it, a run reads back only what is new.
+	Checked *Checked
+}
+
+// Checked names an earlier successful run of the same source. Everything it
+// holds was read back once, by that run or by those before it.
+type Checked struct {
+	TreeSnapshot string
+	FullCheck    time.Time
 }
 
 // Run makes one backup of source. Only a Succeeded result may be relied on.
@@ -122,8 +131,8 @@ func (r Runner) checkDestination(ctx context.Context, spec Spec) *Failure {
 
 // warmUp copies the source while it is in use. The same rules decide whether
 // anything may be written at all.
-func (r Runner) warmUp(ctx context.Context, spec Spec, source string, result *Result) (wrote bool, _ *Failure) {
-	seen, f := captureSource(ctx, source)
+func (r Runner) warmUp(ctx context.Context, spec Spec, source string, known *fidelity.Known, result *Result) (wrote bool, _ *Failure) {
+	seen, _, f := r.captureSource(ctx, source, known)
 	if f == nil {
 		f = accepted(seen, spec)
 	}
@@ -151,9 +160,9 @@ func accepted(r fidelity.Record, spec Spec) *Failure {
 
 // readPaused makes the snapshot of the files. The source is paused for exactly as
 // long as it is being read, and always resumed, whatever happens on the way.
-func (r Runner) readPaused(ctx context.Context, spec Spec, source string, result *Result) (_ fidelity.Record, tree string, wrote bool, f *Failure) {
+func (r Runner) readPaused(ctx context.Context, spec Spec, source string, known *fidelity.Known, result *Result) (_ fidelity.Record, tree string, wrote bool, f *Failure) {
 	if r.Pauser == nil {
-		return r.read(ctx, spec, source, result)
+		return r.read(ctx, spec, source, nil, result)
 	}
 	began := time.Now()
 	defer func() {
@@ -170,12 +179,12 @@ func (r Runner) readPaused(ctx context.Context, spec Spec, source string, result
 	if err := r.Pauser.Pause(limited); err != nil {
 		return fidelity.Record{}, "", false, &Failure{NotPaused, err}
 	}
-	return r.read(limited, spec, source, result)
+	return r.read(limited, spec, source, known, result)
 }
 
-func (r Runner) read(ctx context.Context, spec Spec, source string, result *Result) (_ fidelity.Record, tree string, wrote bool, _ *Failure) {
+func (r Runner) read(ctx context.Context, spec Spec, source string, known *fidelity.Known, result *Result) (_ fidelity.Record, tree string, wrote bool, _ *Failure) {
 	var none fidelity.Record
-	before, f := captureSource(ctx, source)
+	before, seen, f := r.captureSource(ctx, source, known)
 	if f != nil {
 		return none, "", false, f
 	}
@@ -189,7 +198,7 @@ func (r Runner) read(ctx context.Context, spec Spec, source string, result *Resu
 	if stored != nil && stored.Reason != IncompleteBackup {
 		return none, "", true, stored
 	}
-	after, f := captureSource(ctx, source)
+	after, _, f := r.captureSource(ctx, source, seen)
 	if f != nil {
 		return none, "", true, f
 	}
@@ -200,13 +209,19 @@ func (r Runner) read(ctx context.Context, spec Spec, source string, result *Resu
 }
 
 func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *Result) (wrote bool, _ *Failure) {
-	if r.Pauser != nil && r.WarmUp && result.Attempts == 1 {
-		if wrote, f := r.warmUp(ctx, spec, source, result); f != nil {
-			return wrote, f
+	var known *fidelity.Known
+	if r.Pauser != nil {
+		// Read as much as possible before the pause. A problem here only means that
+		// the pause takes longer; anything real shows up again below.
+		known, _ = fidelity.ReadAhead(ctx, source)
+		if r.WarmUp && result.Attempts == 1 {
+			if wrote, f := r.warmUp(ctx, spec, source, known, result); f != nil {
+				return wrote, f
+			}
+			wrote = true
 		}
-		wrote = true
 	}
-	before, tree, began, f := r.readPaused(ctx, spec, source, result)
+	before, tree, began, f := r.readPaused(ctx, spec, source, known, result)
 	if wrote = wrote || began; f != nil {
 		return wrote, f
 	}
@@ -240,7 +255,13 @@ func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *R
 	if f != nil {
 		return true, f
 	}
-	if err := r.Engine.Verify(ctx, tree, record); err != nil {
+	all := true
+	if r.Checked == nil {
+		err = r.Engine.Verify(ctx, tree, record)
+	} else {
+		all, err = r.Engine.VerifyNew(ctx, r.Checked.TreeSnapshot, tree, record)
+	}
+	if err != nil {
 		return true, &Failure{VerificationFailed, err}
 	}
 	if f := r.checkDestination(ctx, spec); f != nil {
@@ -250,7 +271,10 @@ func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *R
 		return true, &Failure{TimedOut, err}
 	}
 	result.Unfinished = result.Unfinished[:len(result.Unfinished)-2] // Both are now vouched for.
-	result.RecordSnapshot = record
+	result.RecordSnapshot, result.TreeSnapshot, result.FullCheck = record, tree, all
+	if result.LastFullCheck = time.Now().UTC(); !all {
+		result.LastFullCheck = r.Checked.FullCheck
+	}
 	return true, nil
 }
 
@@ -282,19 +306,27 @@ func (r Runner) store(ctx context.Context, folder string, want fidelity.Record, 
 	return got.ID, nil
 }
 
-func captureSource(ctx context.Context, source string) (fidelity.Record, *Failure) {
+// captureSource reads all of the source unless a Pauser stops whatever writes to
+// it. Only then is it enough to read again what was touched since the last time.
+func (r Runner) captureSource(ctx context.Context, source string, known *fidelity.Known) (_ fidelity.Record, seen *fidelity.Known, _ *Failure) {
 	// An engine may store a link itself instead of the folder behind it.
 	if info, err := os.Lstat(source); err != nil || !info.IsDir() || !filepath.IsAbs(source) {
-		return fidelity.Record{}, &Failure{SourceUnreadable, err}
+		return fidelity.Record{}, nil, &Failure{SourceUnreadable, err}
 	}
-	r, err := fidelity.Capture(ctx, source)
+	var found fidelity.Record
+	var err error
+	if r.Pauser == nil {
+		found, err = fidelity.Capture(ctx, source)
+	} else {
+		found, seen, err = fidelity.CaptureAgain(ctx, source, known)
+	}
 	if errors.Is(err, fidelity.ErrChanged) {
-		return r, &Failure{SourceChanged, err}
+		return found, nil, &Failure{SourceChanged, err}
 	}
 	if err != nil {
-		return r, &Failure{SourceUnreadable, err}
+		return found, nil, &Failure{SourceUnreadable, err}
 	}
-	return r, nil
+	return found, seen, nil
 }
 
 // Recover restores a finished run. The files appear at target only after they

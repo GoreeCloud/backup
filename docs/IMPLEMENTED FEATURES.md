@@ -1,8 +1,8 @@
 # Implemented features
 
-Internal document revision: rev.17. Last edited: 2026-12-23T17:18:59+00:00.
+Internal document revision: rev.18. Last edited: 2026-12-23T21:55:10+00:00.
 
-**Development version, not released.** Everything here was tested with made-up files only. [Testing](TESTING.md) says how, and what was not tested.
+**Development version, not released.** Everything here was tested with made-up files. On the founder's own computers, a first trial with a few real folders began on December 23, 2026. [Testing](TESTING.md) says how, and what was not tested.
 
 ## The command
 
@@ -10,7 +10,7 @@ Internal document revision: rev.17. Last edited: 2026-12-23T17:18:59+00:00.
 
 | Feature | Notes |
 | --- | --- |
-| Encrypted backups | Made with a reviewed copy of Kopia 0.23.1. Every backup is read back in full |
+| Encrypted backups | Made with a reviewed copy of Kopia 0.23.1. Every backup is read back in full, or only what is new with a full check every few days |
 | Restore | Files are released only after they match the record made at the time of the backup, including attributes that Kopia drops |
 | Restore after losing the computer | Needs the drive, the passphrase and the repository identifier |
 | The right drive | Recognized by hardware and file system. Without it, nothing is written. See [drives](DRIVES.md) |
