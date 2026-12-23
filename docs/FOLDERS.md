@@ -40,7 +40,7 @@ esac
 
 For a database, stop it, or let `pause` write a dump into the folder. Copying the files of a database while it runs does not give a usable backup.
 
-**The pause is short.** The app is only stopped while its files are read. They are also read once just before the pause, so that during it only files touched since then have to be compared again; see [jobs](JOBS.md#reading-a-source-while-its-app-is-paused). Writing the record and reading the backup back happen after it is running again. Before the first backup, and after one that failed, the folder is first copied while the app is still running, so that the pause only has to cover what changed since.
+**The pause is short.** The app is only stopped while its files are read. Before that, while it is still running, the folder is copied once and all files are read once. So the pause only has to cover what changed since, however much changed since yesterday; see [jobs](JOBS.md#reading-a-source-while-its-app-is-paused). Writing the record and reading the backup back happen after the app is running again.
 
 **The app always comes back:**
 
@@ -52,5 +52,6 @@ For a database, stop it, or let `pause` write a dump into the folder. Copying th
 ## Limits
 
 - Each folder is paused on its own. If an app keeps files in one folder and a database in another, the two backups are from slightly different moments. Put both below one folder, or let `pause` write a dump there.
-- The copy made while the app was running stays in the repository until `prune` removes it.
+- The copy made while the app was running stays in the repository as a leftover until `prune` removes it. It takes little space, because it shares its data with the backup.
+- During the pause, the engine still reads every file, so a large folder needs a longer pause.
 - The hourly start needs alerts, and none of the automatic ones exist without `schedule`.

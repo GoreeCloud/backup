@@ -556,7 +556,7 @@ func (a *App) runPart(ctx context.Context, c Config, of part, repositoryID strin
 		return a.fail(Problem, err)
 	}
 	var before job.Result
-	earlier := readJSON(of.state, attemptFile, &before)
+	readJSON(of.state, attemptFile, &before) // Without one, nothing is known to have failed.
 	attempt := job.Result{Version: job.Version, JobID: of.jobID, State: inProgress, Started: time.Now().UTC()}
 	if err := writeJSON(of.state, attemptFile, attempt); err != nil {
 		return a.fail(Problem, err)
@@ -569,8 +569,9 @@ func (a *App) runPart(ctx context.Context, c Config, of part, repositoryID strin
 	}
 	if of.pause != nil {
 		r.Pauser, r.MaxPause = a.pauser(of), time.Duration(of.pause.MaxSeconds)*time.Second
-		// After a good backup, little is left to copy during the pause.
-		r.WarmUp = earlier != nil || before.State != job.Succeeded
+		// Always, not only the first time: a day's changes may take minutes to
+		// copy over a network.
+		r.WarmUp = true
 	}
 	result, err := r.Run(ctx, c.spec(of, repositoryID), of.source)
 	return a.finish(c, of, result, err)
