@@ -1,6 +1,6 @@
 # Isolated engine recovery qualification
 
-Internal document revision: rev.16. Last edited: 2026-12-23T17:18:59+00:00.
+Internal document revision: rev.17. Last edited: 2026-12-23T21:55:10+00:00.
 
 Run reference and guard tests: `python3 -m unittest discover -s tests -v`.
 
@@ -88,6 +88,16 @@ With `GC_TEST_KOPIA_BINARY` set, the tests of `./internal/kopia` and `./internal
 Observed December 22, 2026 between two Linux computers, with a real USB drive reached through an SFTP network folder, made-up files, a scratch folder and a throwaway key: a repository was created; three backups succeeded; one was removed with `prune`; the last one was restored with identical content; and with `vouch` stopped, a backup was refused and a restore still worked. A backup of 3 MB took about two minutes. With the cache on the drive it had taken six to seven, which is why it now stays in memory.
 
 Not covered: the freeing of space by Kopia's maintenance after a removal.
+
+## Lighter checks and shorter pauses
+
+`go test ./internal/fidelity` changes files in ways that keep their size and modification time, replaces them, and writes to one through memory mapping. It then checks that none of them is taken for unchanged. These tests skip themselves if the temporary folder is not on ext4, XFS or Btrfs, for example when `/tmp` is in memory; set `TMPDIR` to a folder on a disk.
+
+With `GC_TEST_KOPIA_BINARY` set, `go test ./internal/kopia` damages new files, old files, the record and the folder listings of a repository, one after another. A lighter check must notice all but altered old files, a full check must notice those too, and both must notice old files that are gone.
+
+Fault found with these tests on December 23, 2026: until then, a check could read from Kopia's cache and miss damage in the repository. The earlier damage tests always used an empty cache.
+
+Measured on December 23, 2026 by reading 52,000 real files (10 GB) on one Linux computer, without making a backup: one pass over them took 68 seconds in full and 10 seconds when only touched files were read again. There are two such passes during a pause.
 
 ## Schedule and alerts
 

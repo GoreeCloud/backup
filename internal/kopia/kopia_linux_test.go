@@ -577,3 +577,164 @@ func TestCreateAndOpenRefusals(t *testing.T) {
 		t.Fatal("read-only connection created a repository")
 	}
 }
+
+// packs lists the data files of a repository. Kind p holds file contents, q
+// holds folder listings.
+func packs(t *testing.T, s Settings, kind string) []string {
+	t.Helper()
+	var found []string
+	check(t, filepath.WalkDir(filepath.Join(s.Repository, kind), func(path string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			found = append(found, path)
+		}
+		return err
+	}))
+	return found
+}
+
+func damage(t *testing.T, paths []string) (undo func()) {
+	t.Helper()
+	if len(paths) == 0 {
+		t.Fatal("nothing to damage")
+	}
+	whole := map[string][]byte{}
+	for _, path := range paths {
+		b, err := os.ReadFile(path)
+		check(t, err)
+		whole[path] = slices.Clone(b)
+		for i := 0; i < len(b); i += 16 {
+			b[i] ^= 1
+		}
+		check(t, errors.Join(os.Chmod(path, 0o600), os.WriteFile(path, b, 0o600)))
+	}
+	return func() {
+		for path, b := range whole {
+			check(t, os.WriteFile(path, b, 0o600))
+		}
+	}
+}
+
+func without(all []string, known ...[]string) []string {
+	return slices.DeleteFunc(slices.Clone(all), func(path string) bool {
+		return slices.ContainsFunc(known, func(k []string) bool { return slices.Contains(k, path) })
+	})
+}
+
+func TestCheckReadsTheRepositoryAndNotTheCache(t *testing.T) {
+	s, _ := created(t)
+	e := open(t, s)
+	source := folder(t)
+	writeAll(t, source, tricky)
+	made, err := e.BackUp(t.Context(), source, "run1")
+	check(t, err)
+	check(t, e.Verify(t.Context(), made.ID)) // Fills the cache.
+	defer damage(t, packs(t, s, "p"))()
+	if err := e.Verify(t.Context(), made.ID); !errors.Is(err, ErrFailed) {
+		t.Fatalf("damage was hidden by the cache: %v", err)
+	}
+}
+
+func TestCheckOfWhatIsNew(t *testing.T) {
+	s, _ := created(t)
+	e := open(t, s)
+	source := folder(t)
+	writeAll(t, source, tricky)
+	big := make([]byte, 12<<20) // Kopia stores this in several parts.
+	for i := range big {
+		big[i] = byte(i * i >> 7 * 31)
+	}
+	writeAll(t, source, map[string]string{"big": string(big), "folder/  two\nlines  ": "odd name\n"})
+	one, err := e.BackUp(t.Context(), source, "run1")
+	check(t, err)
+	oldData := packs(t, s, "p")
+
+	// A backup in between puts the new files in two places, to damage one at a time.
+	writeAll(t, source, map[string]string{"folder/new": "new and unlike anything else\n"})
+	_, err = e.BackUp(t.Context(), source, "between")
+	check(t, err)
+	writeAll(t, source, map[string]string{"plain": "changed\n", "new/also\nodd": "another\n"})
+	check(t, os.Symlink("plain", filepath.Join(source, "link")))
+	two, err := e.BackUp(t.Context(), source, "run2")
+	check(t, err)
+	bothData := packs(t, s, "p")
+	listings := packs(t, s, "q")
+	aside := folder(t)
+	writeAll(t, aside, map[string]string{"record": "stands for a record\n"})
+	record, err := e.BackUp(t.Context(), aside, "run2")
+	check(t, err)
+	newData, recordData := without(bothData, oldData), without(packs(t, s, "p"), bothData)
+
+	good := func(wantAll bool) {
+		t.Helper()
+		all, err := e.VerifyNew(t.Context(), one.ID, two.ID, record.ID)
+		check(t, err)
+		if all != wantAll {
+			t.Fatalf("read back everything: %v", all)
+		}
+	}
+	bad := func(what string) {
+		t.Helper()
+		if _, err := e.VerifyNew(t.Context(), one.ID, two.ID, record.ID); !errors.Is(err, ErrFailed) {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	good(false)
+	for what, paths := range map[string][]string{"new files": newData, "the record": recordData, "folder listings": listings} {
+		undo := damage(t, paths)
+		bad(what + " damaged")
+		undo()
+	}
+	good(false)
+
+	// Old data that is altered is only found by a full check. If it is gone, both
+	// kinds notice.
+	undo := damage(t, oldData)
+	good(false)
+	if err := e.Verify(t.Context(), two.ID, record.ID); !errors.Is(err, ErrFailed) {
+		t.Fatalf("a full check missed damage: %v", err)
+	}
+	undo()
+	away := oldData[0] + ".away"
+	check(t, os.Rename(oldData[0], away))
+	bad("old data missing")
+	check(t, os.Rename(away, oldData[0]))
+
+	// Many new files are named in several steps, or not at all.
+	defer func(a, b int) { maxNew, maxNamed = a, b }(maxNew, maxNamed)
+	maxNamed = 1
+	good(false)
+	if len(newData) < 2 {
+		t.Fatal("the new files are all in one place")
+	}
+	for _, path := range newData {
+		undo = damage(t, []string{path})
+		bad("a new file damaged, whichever comes last")
+		undo()
+	}
+	maxNew = 1
+	good(true)
+
+	// A listing that does not add up is not trusted.
+	maxNew = 100
+	list, err := e.list(t.Context())
+	check(t, err)
+	ids, sound, err := e.contents(t.Context(), list, two.ID)
+	want := two.Files + two.Links - 1 // Two of the files hold the same text.
+	if err != nil || !sound || len(ids) != want {
+		t.Fatalf("%d contents, %v %v; want %d", len(ids), sound, err, want)
+	}
+	for i := range list {
+		list[i].Root.Summary.Files++
+	}
+	if _, sound, err := e.contents(t.Context(), list, two.ID); err != nil || sound {
+		t.Fatalf("%v %v", sound, err)
+	}
+
+	// Without the earlier backup there is nothing to compare with.
+	if all, err := e.VerifyNew(t.Context(), strings.Repeat("a", 32), two.ID, record.ID); err != nil || !all {
+		t.Fatalf("%v %v", all, err)
+	}
+	if _, err := e.VerifyNew(t.Context(), one.ID, "--all", record.ID); err == nil || errors.Is(err, ErrFailed) {
+		t.Fatalf("an option passed as an identifier: %v", err)
+	}
+}

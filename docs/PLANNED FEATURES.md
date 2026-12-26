@@ -1,6 +1,6 @@
 # Planned features
 
-Internal document revision: rev.1. Last edited: 2026-12-23T17:18:59+00:00.
+Internal document revision: rev.2. Last edited: 2026-12-23T21:55:10+00:00.
 
 None of this exists yet. [Implemented features](IMPLEMENTED%20FEATURES.md) lists what does. The order is in the [roadmap](ROADMAP.md).
 
@@ -8,7 +8,6 @@ None of this exists yet. [Implemented features](IMPLEMENTED%20FEATURES.md) lists
 | --- | --- | --- |
 | High | Trial with real data | The founder approves it; a full restore of each kind of data matches; the interim backups keep running until then |
 | High | Second copy somewhere else | Losing the drive and the computer together loses nothing; a restore from the second copy matches |
-| High | Lighter full checks | Large backups over a network finish at night; all data is still read back within a stated number of days |
 | High | Restore drills | A restore runs by itself and reports its result |
 | High | Recovery Passport from the command | A signed document proves a restore without naming files |
 | Normal | Retry after a failure | A drive that is missing for a moment does not cost a night |

@@ -58,7 +58,11 @@ func look(c Config, maxAge time.Duration) condition {
 		if err := readJSON(of.state, successFile, &last); err != nil {
 			wrong("no good backup is known")
 		} else {
-			now.good = append(now.good, fmt.Sprintf("%s%s, %d files, %s", of.label(), when(last.Finished), last.Files, size(last.Bytes)))
+			good := fmt.Sprintf("%s%s, %d files, %s", of.label(), when(last.Finished), last.Files, size(last.Bytes))
+			if note := readBack(last); note != "" {
+				good += "." + note
+			}
+			now.good = append(now.good, good)
 			if age := time.Since(last.Finished); age > maxAge || age < -time.Hour {
 				wrong("the last good backup is from " + when(last.Finished))
 			}

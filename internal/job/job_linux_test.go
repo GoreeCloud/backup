@@ -34,6 +34,13 @@ type fakeEngine struct {
 	onBackUp   func(n int, folder string) (skipID bool, err error)
 	onVerify   func() error
 	misses     func(*Stored) // Makes the snapshot hold something else.
+	checkedNew []string      // What VerifyNew was asked for.
+	allAnyway  bool          // VerifyNew cannot tell new files apart.
+}
+
+func (e *fakeEngine) VerifyNew(ctx context.Context, known, tree, record string) (bool, error) {
+	e.checkedNew = []string{known, tree, record}
+	return e.allAnyway, e.Verify(ctx, tree, record)
 }
 
 func (e *fakeEngine) Revision() string { return strings.Repeat("a", 40) }

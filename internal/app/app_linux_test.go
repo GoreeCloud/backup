@@ -495,3 +495,81 @@ func TestInside(t *testing.T) {
 		}
 	}
 }
+
+func TestWhenEverythingIsReadBack(t *testing.T) {
+	b := newBench(t)
+	now := time.Now().UTC()
+	of := b.c.parts()[0]
+	check(t, os.MkdirAll(of.state, 0o700))
+	sound := job.Result{Version: 1, State: job.Succeeded, TreeSnapshot: "tree1", LastFullCheck: now.Add(-3 * 24 * time.Hour)}
+	light := func(days int, before job.Reason, change func(*job.Result)) bool {
+		t.Helper()
+		last := sound
+		if change != nil {
+			change(&last)
+		}
+		check(t, writeJSON(of.state, successFile, last))
+		b.c.FullCheckDays = days
+		got := b.c.checked(of, job.Result{Reason: before}, now)
+		if got != nil && (got.TreeSnapshot != last.TreeSnapshot || !got.FullCheck.Equal(last.LastFullCheck)) {
+			t.Fatalf("%+v", got)
+		}
+		return got != nil
+	}
+	if !light(7, "", nil) || !light(4, job.WrongDestination, nil) {
+		t.Fatal("read everything back without need")
+	}
+	since := func(d time.Duration) func(*job.Result) {
+		return func(r *job.Result) { r.LastFullCheck = now.Add(-d) }
+	}
+	for name, got := range map[string]bool{
+		"not set":              light(0, "", nil),
+		"due":                  light(3, "", nil),
+		"due a little earlier": light(7, "", since(7*24*time.Hour-time.Hour)),
+		"last check failed":    light(7, job.VerificationFailed, nil),
+		"never":                light(7, "", func(r *job.Result) { r.LastFullCheck = time.Time{} }),
+		"in the future":        light(7, "", since(-time.Hour)),
+		"older version":        light(7, "", func(r *job.Result) { r.TreeSnapshot = "" }),
+		"not a good backup":    light(7, "", func(r *job.Result) { r.State = job.Failed }),
+	} {
+		if got {
+			t.Errorf("%s: only new data would be read back", name)
+		}
+	}
+	for days, valid := range map[int]bool{-1: false, 0: true, 31: true, 32: false} {
+		b.c.FullCheckDays = days
+		b.save()
+		if _, err := loadConfig(b.file); (err == nil) != valid {
+			t.Errorf("full_check_days %d: %v", days, err)
+		}
+	}
+	b.c.FullCheckDays = 7
+	check(t, os.Remove(filepath.Join(of.state, successFile)))
+	if b.c.checked(of, job.Result{}, now) != nil {
+		t.Error("nothing to compare with")
+	}
+}
+
+func TestLighterCheck(t *testing.T) {
+	b := needsKopia(t)
+	b.c.FullCheckDays = 7
+	b.save()
+	b.expect(OK, "Repository created", "create")
+	b.expect(OK, "Backup complete", "run")
+	if strings.Contains(b.out.String(), "Read back") {
+		t.Fatalf("the first check was not full: %s", b.out.String())
+	}
+	b.expect(OK, "Read back what is new; all data last on ", "run")
+	b.expect(OK, "Read back what is new; all data last on ", "status")
+
+	state := b.c.parts()[0].state
+	var last job.Result
+	check(t, readJSON(state, successFile, &last))
+	last.LastFullCheck = last.LastFullCheck.Add(-8 * 24 * time.Hour)
+	check(t, writeJSON(state, successFile, last))
+	b.expect(OK, "Backup complete", "run")
+	check(t, readJSON(state, successFile, &last))
+	if !last.FullCheck || time.Since(last.LastFullCheck) > time.Hour || strings.Contains(b.out.String(), "Read back") {
+		t.Fatalf("%+v %s", last, b.out.String())
+	}
+}

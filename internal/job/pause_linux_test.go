@@ -224,3 +224,81 @@ func TestWarmUp(t *testing.T) {
 		t.Fatal("written although refused")
 	}
 }
+
+// quietly changes a file so that its size and modification time stay the same.
+func quietly(t *testing.T, path, text string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	check(t, err)
+	check(t, os.WriteFile(path, []byte(text), 0o600))
+	check(t, os.Chtimes(path, info.ModTime(), info.ModTime()))
+}
+
+func TestChangesAroundThePauseAreNotMissed(t *testing.T) {
+	f, app := setUpApp(t)
+	other := filepath.Join(f.source, "other") // Holds "synthetic two".
+	time.Sleep(2200 * time.Millisecond)       // Old enough not to be read twice.
+	f.Pauser = pauseHook{app, func() { quietly(t, other, "SYNTHETIC TWO") }}
+	result := f.expect(t, context.Background(), Succeeded, "")
+	target := filepath.Join(t.TempDir(), "back")
+	_, err := f.Recover(t.Context(), "repo1", result.RecordSnapshot, target)
+	check(t, err) // Fails if the record describes the file as it was before.
+	b, err := os.ReadFile(filepath.Join(target, "other"))
+	check(t, err)
+	if string(b) != "SYNTHETIC TWO" {
+		t.Fatalf("restored %q", b)
+	}
+
+	// Something writes although the app is paused.
+	time.Sleep(2200 * time.Millisecond)
+	f.Pauser = app
+	f.engine.onBackUp = func(n int, _ string) (bool, error) {
+		quietly(t, other, "synthetic TWO")
+		return false, nil
+	}
+	f.expect(t, context.Background(), Failed, SourceChanged)
+}
+
+type pauseHook struct {
+	*fakeApp
+	before func()
+}
+
+func (p pauseHook) Pause(ctx context.Context) error {
+	p.before()
+	return p.fakeApp.Pause(ctx)
+}
+
+func TestAllIsReadAgainWithoutAPause(t *testing.T) {
+	f, _ := setUpApp(t)
+	if _, seen, failure := f.captureSource(t.Context(), f.source, nil); failure != nil || seen == nil {
+		t.Fatalf("%v %v", seen, failure)
+	}
+	f.Pauser = nil
+	if _, seen, failure := f.captureSource(t.Context(), f.source, nil); failure != nil || seen != nil {
+		t.Fatalf("a source in use would not be read again: %v", failure)
+	}
+}
+
+func TestLighterCheck(t *testing.T) {
+	f := setUp(t)
+	first := f.expect(t, context.Background(), Succeeded, "")
+	if !first.FullCheck || first.LastFullCheck.IsZero() || first.TreeSnapshot != "snap1" || first.RecordSnapshot != "snap2" || f.engine.checkedNew != nil {
+		t.Fatalf("%+v", first)
+	}
+	f.Checked = &Checked{first.TreeSnapshot, first.LastFullCheck}
+	second := f.expect(t, context.Background(), Succeeded, "")
+	if second.FullCheck || !second.LastFullCheck.Equal(first.LastFullCheck) || !slices.Equal(f.engine.checkedNew, []string{"snap1", "snap3", "snap4"}) {
+		t.Fatalf("%+v %v", second, f.engine.checkedNew)
+	}
+	f.engine.allAnyway = true
+	third := f.expect(t, context.Background(), Succeeded, "")
+	if !third.FullCheck || !third.LastFullCheck.After(first.LastFullCheck) {
+		t.Fatalf("%+v", third)
+	}
+	f.engine.onVerify = func() error { return errors.New("damaged") }
+	bad := f.expect(t, context.Background(), Failed, VerificationFailed)
+	if bad.FullCheck || !bad.LastFullCheck.IsZero() || bad.TreeSnapshot != "" {
+		t.Fatalf("a failed check left a trace: %+v", bad)
+	}
+}

@@ -1,6 +1,6 @@
 # Removing old backups
 
-Internal document revision: rev.1. Last edited: 2026-12-22T12:40:22+00:00.
+Internal document revision: rev.2. Last edited: 2026-12-23T21:55:10+00:00.
 
 **Development version.** Tested only with made-up files. Removing a backup cannot be undone.
 
@@ -46,7 +46,7 @@ Backups go one at a time, oldest first, and the record goes before its files. Wh
 
 ## Limits
 
-- Only the newest backup is read back. Older ones that are kept are not checked again.
+- Only the newest backup is read back, always in full. Older ones that are kept are not checked again.
 - The space is freed later, by Kopia's own maintenance during later backups.
 - The code guards against surprises. It is not a password: anyone who can run the command with the passphrase can also remove backups. Protection against that needs a second copy elsewhere.
 - Planning opens the record of every backup, so it takes longer the more there are.

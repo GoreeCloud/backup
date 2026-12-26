@@ -7,6 +7,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/GoreeCloud/backup/internal/job"
 	"github.com/GoreeCloud/backup/internal/recovery"
 	"github.com/GoreeCloud/backup/internal/retention"
 )
@@ -54,8 +55,8 @@ func TestSeveralFolders(t *testing.T) {
 	if !strings.Contains(b.err.String(), "docs: the source holds something") || !strings.Contains(b.err.String(), "folder-docs/last-problem.txt") {
 		t.Fatalf("said %q", b.err.String())
 	}
-	if did := calls(); did != "pause resume" {
-		t.Fatalf("app: %q", did)
+	if did := calls(); did != "" {
+		t.Fatalf("paused for a backup that was refused before that: %q", did)
 	}
 	b.expect(Problem, "docs: the backup of", "status")
 	if strings.Contains(b.out.String(), "photos: the backup") {
@@ -102,6 +103,12 @@ func TestSeveralFolders(t *testing.T) {
 	b.c.Folders[0].Pause = pause
 	b.save()
 	b.expect(OK, "docs: Started again", "run") // Before anything else.
+	// Even after a good backup, most is copied before the pause.
+	var last job.Result
+	check(t, readJSON(b.c.parts()[0].state, successFile, &last))
+	if len(last.Unfinished) != 1 {
+		t.Fatalf("%d copies were made before the pause", len(last.Unfinished))
+	}
 	b.expect(OK, "OK", "status")
 }
 

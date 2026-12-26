@@ -27,15 +27,63 @@ func Capture(ctx context.Context, root string) (Record, error) {
 		return Record{}, err
 	}
 	defer top.Close()
-	var r Record
-	if err := capture(ctx, top, ".", &r); err != nil {
-		return Record{}, err
-	}
-	slices.SortFunc(r.Entries[1:], func(a, b Entry) int { return strings.Compare(a.Path, b.Path) })
-	return r, r.validate()
+	return (&walk{root: top}).record(ctx)
 }
 
-func capture(ctx context.Context, root *os.Root, name string, r *Record) error {
+// CaptureAgain is Capture for a tree that was read before. It lists everything
+// again, but reads a file only if it may have changed since then. Known may be
+// nil. The result can be used for yet another capture.
+func CaptureAgain(ctx context.Context, root string, known *Known) (Record, *Known, error) {
+	top, err := os.OpenRoot(root)
+	if err != nil {
+		return Record{}, nil, err
+	}
+	defer top.Close()
+	next, err := newKnown(ctx, top)
+	if err != nil {
+		return Record{}, nil, err
+	}
+	r, err := (&walk{root: top, known: known, next: next}).record(ctx)
+	return r, next, err
+}
+
+// ReadAhead reads a tree that is still in use, so that a later CaptureAgain has
+// little left to read. It leaves out whatever changes or cannot be read.
+func ReadAhead(ctx context.Context, root string) (*Known, error) {
+	top, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	defer top.Close()
+	next, err := newKnown(ctx, top)
+	if err != nil {
+		return nil, err
+	}
+	if !next.usable {
+		return next, nil // Reading would be of no use later.
+	}
+	(&walk{root: top, next: next, tolerant: true}).capture(ctx, ".")
+	return next, ctx.Err()
+}
+
+// walk reads one tree. Tolerant goes on after an error in one entry.
+type walk struct {
+	root        *os.Root
+	known, next *Known
+	tolerant    bool
+	r           Record
+}
+
+func (w *walk) record(ctx context.Context) (Record, error) {
+	if err := w.capture(ctx, "."); err != nil {
+		return Record{}, err
+	}
+	slices.SortFunc(w.r.Entries[1:], func(a, b Entry) int { return strings.Compare(a.Path, b.Path) })
+	return w.r, w.r.validate()
+}
+
+func (w *walk) capture(ctx context.Context, name string) error {
+	root, r := w.root, &w.r
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -77,7 +125,7 @@ func capture(ctx context.Context, root *os.Root, name string, r *Record) error {
 			return err
 		}
 		for _, child := range children {
-			if err := capture(ctx, root, path.Join(name, child), r); err != nil {
+			if err := w.capture(ctx, path.Join(name, child)); err != nil && (!w.tolerant || ctx.Err() != nil) {
 				return err
 			}
 		}
@@ -87,13 +135,27 @@ func capture(ctx context.Context, root *os.Root, name string, r *Record) error {
 	if raw.Nlink > 1 {
 		e.Links = uint64(raw.Nlink)
 	}
-	h := sha256.New()
-	if n, err := io.Copy(h, contextReader{ctx, f}); err != nil {
+	// Ask the open file, so that a file swapped under the same name is noticed.
+	var before, after syscall.Stat_t
+	if err := syscall.Fstat(int(f.Fd()), &before); err != nil {
 		return err
-	} else if n != e.Size {
-		return ErrChanged
 	}
-	e.SHA256 = hexSum(h)
+	sum, ok := w.known.sum(name, &before)
+	if e.SHA256 = sum; !ok {
+		h := sha256.New()
+		if n, err := io.Copy(h, contextReader{ctx, f}); err != nil {
+			return err
+		} else if n != e.Size {
+			return ErrChanged
+		}
+		e.SHA256 = hexSum(h)
+	}
+	if err := syscall.Fstat(int(f.Fd()), &after); err != nil {
+		return err
+	}
+	if w.next != nil {
+		w.next.add(name, e.SHA256, &before, &after)
+	}
 	r.Entries = append(r.Entries, e)
 	return unchanged(f, info)
 }

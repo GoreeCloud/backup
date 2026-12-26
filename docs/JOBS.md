@@ -1,6 +1,6 @@
 # Backup job contract
 
-Internal document revision: rev.7. Last edited: 2026-12-23T17:18:59+00:00.
+Internal document revision: rev.8. Last edited: 2026-12-23T21:55:10+00:00.
 
 `internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. [gc-backup](COMMAND.md) uses it. The engine adapter is described in [Kopia repositories](KOPIA.md).
 
@@ -13,12 +13,27 @@ Internal document revision: rev.7. Last edited: 2026-12-23T17:18:59+00:00.
 5. Everything the engine might lose is on the job's `accept` list. Hard links, special files and unsupported attributes can be accepted. File names that are not valid UTF-8 cannot, because Kopia can merge two such files into one.
 6. The source is identical before and after the engine reads it. If it changed, the job tries again up to `attempts` times. Nothing else is retried.
 7. The snapshot holds as many files, bytes, folders and links as the source. An engine may skip files because of an ignore rule and still report success.
-8. The engine reads back and checks all data of both snapshots.
+8. The engine reads back and checks all data of both snapshots, from the repository and not from a cache. With a lighter check, it reads only what is new; see below.
 9. The drive and repository are still the right ones, checked again before the record is written and at the end.
 
 Steps 1 to 5 happen before anything is written.
 
 Each run makes two snapshots: the files, then a record that describes them. The record is made last, so a run without one never finished. Recovery starts from the record snapshot.
+
+## Lighter check
+
+Reading back everything takes hours for a large backup over a network. A job may therefore name an earlier good backup of the same source. Then it reads back:
+
+- every file whose contents that backup does not have;
+- every folder listing, and the record.
+
+For all other files, it only confirms that their data is still present. **Data that was altered or damaged after it was first read back is not noticed this way.** Only a full check finds that, so the result says when the last one was. If new files cannot be told apart, the job does a full check instead.
+
+## Reading a source while its app is paused
+
+A pause should be short, so the source is read once before it. During the pause, a file is only read again if it was touched since. This is decided by its change time, which the kernel sets and programs cannot choose, and not by its size and modification time, which can stay the same. Files that changed within two seconds before the reading, or that belong to a file system other than ext4, XFS or Btrfs, are always read again. Changes made through memory mapping are written out first, because the kernel would otherwise not record their time.
+
+The engine still reads every file during the pause. Without a pause, nothing is skipped: the source is read in full before and after.
 
 ## Outcomes
 
@@ -43,7 +58,7 @@ Files are restored to `<target>.unproven`, repaired, and compared with the recor
 - leave room in memory for the record of a large tree;
 - treat file ownership as not covered.
 
-The source is read three times: once by the engine and twice for the record. That is the price of proving it did not change, and it has not been measured on large trees.
+Without a pause, the source is read three times: once by the engine and twice for the record. That is the price of proving that it did not change.
 
 ## Job document
 
