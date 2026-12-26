@@ -172,3 +172,29 @@ func TestOtherFileSystemsAreAlwaysReadInFull(t *testing.T) {
 		t.Fatal("used for a file on another device")
 	}
 }
+
+func TestSocketsAreLeftOutAndCounted(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "file"), "AAAA")
+	before, err := Capture(t.Context(), root)
+	check(t, err)
+	// Not net.Listen, which only allows short paths.
+	check(t, syscall.Mknod(filepath.Join(root, "live"), syscall.S_IFSOCK|0o600, 0))
+	r, _, err := CaptureAgain(t.Context(), root, nil)
+	check(t, err)
+	if r.Sockets != 1 || len(r.Hazards()) != 0 || len(r.Entries) != 2 {
+		t.Fatalf("%+v", r)
+	}
+	for _, d := range Diff(before, r) {
+		if d.Path != "." { // The folder itself changed when the socket was made.
+			t.Errorf("a socket counts as a change: %+v", d)
+		}
+	}
+	// A pipe or a device is still a loss that needs consent.
+	check(t, syscall.Mkfifo(filepath.Join(root, "pipe"), 0o600))
+	r, err = Capture(t.Context(), root)
+	check(t, err)
+	if r.Sockets != 1 || len(r.Hazards()) != 1 || r.Hazards()[0].Kind != SpecialFile {
+		t.Fatalf("%+v", r)
+	}
+}

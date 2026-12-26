@@ -41,7 +41,7 @@ const (
 	File    Kind = "file"
 	Dir     Kind = "dir"
 	Symlink Kind = "symlink"
-	Special Kind = "special" // Named pipe, socket or device.
+	Special Kind = "special" // Named pipe or device. In older records also a socket.
 )
 
 // Entry describes one path. Paths are relative and slash separated; the root is ".".
@@ -58,7 +58,12 @@ type Entry struct {
 	Unrecorded []string // Attributes seen but outside the supported set.
 }
 
-type Record struct{ Entries []Entry }
+type Record struct {
+	Entries []Entry
+	// Sockets counts what Capture left out. A socket holds no data, and a program
+	// makes a new one when it starts. It is not part of an encoded record.
+	Sockets int
+}
 
 // supportedAttribute limits attributes to those a file's owner can restore.
 func supportedAttribute(name string) bool {

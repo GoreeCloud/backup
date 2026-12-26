@@ -97,6 +97,9 @@ func (w *walk) capture(ctx context.Context, name string) error {
 	}
 	e := Entry{Path: name, Mode: raw.Mode & 0o7777, ModTime: info.ModTime().UnixNano()}
 	switch {
+	case info.Mode()&os.ModeSocket != 0:
+		r.Sockets++
+		return nil
 	case info.Mode()&os.ModeSymlink != 0:
 		e.Kind, e.Mode, e.ModTime = Symlink, 0, 0
 		if e.Target, err = root.Readlink(name); err != nil {

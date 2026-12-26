@@ -573,3 +573,19 @@ func TestLighterCheck(t *testing.T) {
 		t.Fatalf("%+v %s", last, b.out.String())
 	}
 }
+
+func TestASocketDoesNotStopABackup(t *testing.T) {
+	b := needsKopia(t)
+	b.expect(OK, "Repository created", "create")
+	// Not net.Listen, which only allows short paths.
+	check(t, syscall.Mknod(filepath.Join(b.c.Source, "s"), syscall.S_IFSOCK|0o600, 0))
+	b.expect(OK, "Backup complete: 2 files", "run")
+	if !strings.Contains(b.out.String(), "Left out 1 sockets, which hold no data.") {
+		t.Fatalf("said %q", b.out.String())
+	}
+	target := filepath.Join(t.TempDir(), "restored")
+	b.expect(OK, "Restored and checked: 2 files", "recover", "--target", target)
+	if _, err := os.Lstat(filepath.Join(target, "s")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("something was restored in its place: %v", err)
+	}
+}
