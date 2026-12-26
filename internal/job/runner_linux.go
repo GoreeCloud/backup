@@ -190,6 +190,7 @@ func (r Runner) read(ctx context.Context, spec Spec, source string, known *fidel
 	}
 	result.Hazards = count(before.Hazards())
 	result.Files, result.Bytes = totals(before)
+	result.Sockets = before.Sockets
 	if f := accepted(before, spec); f != nil {
 		return none, "", false, f
 	}

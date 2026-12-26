@@ -595,7 +595,11 @@ func (a *App) finish(c Config, of part, result job.Result, cause error) int {
 		if of.pause != nil {
 			paused = fmt.Sprintf(" Paused for %d seconds.", result.PausedSeconds)
 		}
-		fmt.Fprintf(a.Out, "%sBackup complete: %d files, %s. Record %s.%s%s\n", of.label(), result.Files, size(result.Bytes), result.RecordSnapshot, readBack(result), paused)
+		sockets := ""
+		if result.Sockets > 0 {
+			sockets = fmt.Sprintf(" Left out %d sockets, which hold no data.", result.Sockets)
+		}
+		fmt.Fprintf(a.Out, "%sBackup complete: %d files, %s. Record %s.%s%s%s\n", of.label(), result.Files, size(result.Bytes), result.RecordSnapshot, readBack(result), paused, sockets)
 		if result.StillPaused {
 			return Problem
 		}

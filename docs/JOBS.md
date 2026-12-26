@@ -1,6 +1,6 @@
 # Backup job contract
 
-Internal document revision: rev.8. Last edited: 2026-12-23T21:55:10+00:00.
+Internal document revision: rev.9. Last edited: 2026-12-26T10:09:59+00:00.
 
 `internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. [gc-backup](COMMAND.md) uses it. The engine adapter is described in [Kopia repositories](KOPIA.md).
 
@@ -10,7 +10,7 @@ Internal document revision: rev.8. Last edited: 2026-12-23T21:55:10+00:00.
 2. The staging folder is private and in memory, because records name files.
 3. The attached drive is the one the job names. It is mounted, external and writable.
 4. The repository on it is the one the job names.
-5. Everything the engine might lose is on the job's `accept` list. Hard links, special files and unsupported attributes can be accepted. File names that are not valid UTF-8 cannot, because Kopia can merge two such files into one.
+5. Everything the engine might lose is on the job's `accept` list. Hard links, special files (named pipes and devices) and unsupported attributes can be accepted. Sockets need no consent: they hold no data, and programs make new ones when they start. They are left out, and the result says how many. File names that are not valid UTF-8 cannot, because Kopia can merge two such files into one.
 6. The source is identical before and after the engine reads it. If it changed, the job tries again up to `attempts` times. Nothing else is retried.
 7. The snapshot holds as many files, bytes, folders and links as the source. An engine may skip files because of an ignore rule and still report success.
 8. The engine reads back and checks all data of both snapshots, from the repository and not from a cache. With a lighter check, it reads only what is new; see below.

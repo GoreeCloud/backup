@@ -181,6 +181,8 @@ type Result struct {
 	Files          int                         `json:"files"`
 	Bytes          int64                       `json:"bytes"`
 	Hazards        map[fidelity.HazardKind]int `json:"hazards,omitempty"`
+	// Sockets were left out. They hold no data.
+	Sockets int `json:"sockets,omitempty"`
 	// TreeSnapshot holds the files. Set only on success.
 	TreeSnapshot string `json:"tree_snapshot,omitempty"`
 	// LastFullCheck is when all data of a backup of this source was last read
