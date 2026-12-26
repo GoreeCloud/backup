@@ -1,6 +1,6 @@
 # Backup job contract
 
-Internal document revision: rev.9. Last edited: 2026-12-26T10:09:59+00:00.
+Internal document revision: rev.10. Last edited: 2026-12-26T11:57:45+00:00.
 
 `internal/job` (Linux) defines what a backup must prove before it reports success, and what a recovery must prove before its files may be used. [gc-backup](COMMAND.md) uses it. The engine adapter is described in [Kopia repositories](KOPIA.md).
 
@@ -11,7 +11,7 @@ Internal document revision: rev.9. Last edited: 2026-12-26T10:09:59+00:00.
 3. The attached drive is the one the job names. It is mounted, external and writable.
 4. The repository on it is the one the job names.
 5. Everything the engine might lose is on the job's `accept` list. Hard links, special files (named pipes and devices) and unsupported attributes can be accepted. Sockets need no consent: they hold no data, and programs make new ones when they start. They are left out, and the result says how many. File names that are not valid UTF-8 cannot, because Kopia can merge two such files into one.
-6. The source is identical before and after the engine reads it. If it changed, the job tries again up to `attempts` times. Nothing else is retried.
+6. The source is identical before and after the engine reads it. If it changed, the job tries again up to `attempts` times.
 7. The snapshot holds as many files, bytes, folders and links as the source. An engine may skip files because of an ignore rule and still report success.
 8. The engine reads back and checks all data of both snapshots, from the repository and not from a cache. With a lighter check, it reads only what is new; see below.
 9. The drive and repository are still the right ones, checked again before the record is written and at the end.
@@ -28,6 +28,12 @@ Reading back everything takes hours for a large backup over a network. A job may
 - every folder listing, and the record.
 
 For all other files, it only confirms that their data is still present. **Data that was altered or damaged after it was first read back is not noticed this way.** Only a full check finds that, so the result says when the last one was. If new files cannot be told apart, the job does a full check instead.
+
+## If a check fails
+
+A drive behind a network can be gone for a moment. `gc-backup` therefore checks up to three times, one and then five minutes apart. Every check starts from the beginning, so one that passes proves as much as if it had been the first. `run` and `status` say how many failed before, because a drive or connection that fails often needs attention. If the last one fails too, the backup has failed.
+
+Nothing else is tried again: a connection that is lost while data is written still ends the backup.
 
 ## Reading a source while its app is paused
 

@@ -561,7 +561,10 @@ func (a *App) runPart(ctx context.Context, c Config, of part, repositoryID strin
 	if err := writeJSON(of.state, attemptFile, attempt); err != nil {
 		return a.fail(Problem, err)
 	}
-	r := job.Runner{Engine: e, Staging: staging, Checked: c.checked(of, before, time.Now())}
+	r := job.Runner{Engine: e, Staging: staging, Checked: c.checked(of, before, time.Now()), CheckAgain: []time.Duration{time.Minute, 5 * time.Minute}}
+	if a.every != 0 {
+		r.CheckAgain = []time.Duration{a.every, a.every}
+	}
 	if c.Remote != nil {
 		r.Destination = c.Remote.observer(c.Repository)
 	} else {
@@ -599,7 +602,7 @@ func (a *App) finish(c Config, of part, result job.Result, cause error) int {
 		if result.Sockets > 0 {
 			sockets = fmt.Sprintf(" Left out %d sockets, which hold no data.", result.Sockets)
 		}
-		fmt.Fprintf(a.Out, "%sBackup complete: %d files, %s. Record %s.%s%s%s\n", of.label(), result.Files, size(result.Bytes), result.RecordSnapshot, readBack(result), paused, sockets)
+		fmt.Fprintf(a.Out, "%sBackup complete: %d files, %s. Record %s.%s%s%s\n", of.label(), result.Files, size(result.Bytes), result.RecordSnapshot, notes(result), paused, sockets)
 		if result.StillPaused {
 			return Problem
 		}
@@ -619,12 +622,16 @@ func (a *App) finish(c Config, of part, result job.Result, cause error) int {
 	return Problem
 }
 
-// readBack says what a good backup did not read back. Usually that is nothing.
-func readBack(r job.Result) string {
-	if r.FullCheck || r.LastFullCheck.IsZero() {
-		return ""
+// notes says what the owner should know about a good backup. Usually nothing.
+func notes(r job.Result) string {
+	text := ""
+	if !r.FullCheck && !r.LastFullCheck.IsZero() {
+		text = " Read back what is new; all data last on " + when(r.LastFullCheck) + "."
 	}
-	return " Read back what is new; all data last on " + when(r.LastFullCheck) + "."
+	if r.ChecksFailed > 0 {
+		text += fmt.Sprintf(" It passed its check only after %d failed; look at the drive and its connection if this happens often.", r.ChecksFailed)
+	}
+	return text
 }
 
 func (a *App) status(c Config, maxAge time.Duration) int {

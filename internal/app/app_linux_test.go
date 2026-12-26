@@ -589,3 +589,22 @@ func TestASocketDoesNotStopABackup(t *testing.T) {
 		t.Fatalf("something was restored in its place: %v", err)
 	}
 }
+
+func TestALostConnectionDoesNotCostABackup(t *testing.T) {
+	b := needsKopia(t)
+	b.expect(OK, "Repository created", "create")
+	looks, lost := 0, 0
+	b.see = func(_ string, o *recovery.DestinationObservation) error {
+		if looks++; looks == lost {
+			o.Mounted = false
+		}
+		return nil
+	}
+	b.expect(OK, "Backup complete", "run")
+	if strings.Contains(b.out.String(), "failed") {
+		t.Fatalf("said %q", b.out.String())
+	}
+	looks, lost = 0, looks // Gone the last time that it is looked for.
+	b.expect(OK, "It passed its check only after 1 failed", "run")
+	b.expect(OK, "It passed its check only after 1 failed", "status")
+}

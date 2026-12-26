@@ -59,7 +59,7 @@ func look(c Config, maxAge time.Duration) condition {
 			wrong("no good backup is known")
 		} else {
 			good := fmt.Sprintf("%s%s, %d files, %s", of.label(), when(last.Finished), last.Files, size(last.Bytes))
-			if note := readBack(last); note != "" {
+			if note := notes(last); note != "" {
 				good += "." + note
 			}
 			now.good = append(now.good, good)

@@ -181,6 +181,9 @@ type Result struct {
 	Files          int                         `json:"files"`
 	Bytes          int64                       `json:"bytes"`
 	Hazards        map[fidelity.HazardKind]int `json:"hazards,omitempty"`
+	// ChecksFailed counts checks that failed before one passed. The backup is as
+	// good as any other, but the connection or the drive may not be.
+	ChecksFailed int `json:"checks_failed,omitempty"`
 	// Sockets were left out. They hold no data.
 	Sockets int `json:"sockets,omitempty"`
 	// TreeSnapshot holds the files. Set only on success.

@@ -42,6 +42,9 @@ type Runner struct {
 	WarmUp bool
 	// Checked is optional. With it, a run reads back only what is new.
 	Checked *Checked
+	// CheckAgain says how long to wait before each further check, if one fails. A
+	// connection that was lost for a moment must not cost a finished backup.
+	CheckAgain []time.Duration
 }
 
 // Checked names an earlier successful run of the same source. Everything it
@@ -256,16 +259,20 @@ func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *R
 	if f != nil {
 		return true, f
 	}
-	all := true
-	if r.Checked == nil {
-		err = r.Engine.Verify(ctx, tree, record)
-	} else {
-		all, err = r.Engine.VerifyNew(ctx, r.Checked.TreeSnapshot, tree, record)
+	all, f := r.check(ctx, spec, tree, record)
+	for _, wait := range r.CheckAgain {
+		if f == nil {
+			break
+		}
+		select {
+		case <-time.After(wait):
+		case <-ctx.Done():
+			return true, f
+		}
+		result.ChecksFailed++
+		all, f = r.check(ctx, spec, tree, record)
 	}
-	if err != nil {
-		return true, &Failure{VerificationFailed, err}
-	}
-	if f := r.checkDestination(ctx, spec); f != nil {
+	if f != nil {
 		return true, f
 	}
 	if err := ctx.Err(); err != nil {
@@ -277,6 +284,21 @@ func (r Runner) attempt(ctx context.Context, spec Spec, source string, result *R
 		result.LastFullCheck = r.Checked.FullCheck
 	}
 	return true, nil
+}
+
+// check reads the backup back and makes sure that it came from the right place.
+// Each check starts from the beginning, so one that passes proves everything.
+func (r Runner) check(ctx context.Context, spec Spec, tree, record string) (all bool, _ *Failure) {
+	var err error
+	if r.Checked == nil {
+		all, err = true, r.Engine.Verify(ctx, tree, record)
+	} else {
+		all, err = r.Engine.VerifyNew(ctx, r.Checked.TreeSnapshot, tree, record)
+	}
+	if err != nil {
+		return false, &Failure{VerificationFailed, err}
+	}
+	return all, r.checkDestination(ctx, spec)
 }
 
 // store makes one snapshot and compares what it holds with what was there. An
