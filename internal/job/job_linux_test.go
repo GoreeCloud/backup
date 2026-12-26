@@ -532,3 +532,62 @@ func TestSpecDocuments(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckedAgain(t *testing.T) {
+	broken := errors.New("broken")
+	fails := func(f *fixture, times int) *int {
+		calls := new(int)
+		f.engine.onVerify = func() error {
+			if *calls++; *calls <= times {
+				return broken
+			}
+			return nil
+		}
+		return calls
+	}
+	f := setUp(t)
+	f.CheckAgain = []time.Duration{time.Millisecond, time.Millisecond}
+	calls := fails(f, 2)
+	got := f.expect(t, context.Background(), Succeeded, "")
+	if *calls != 3 || got.ChecksFailed != 2 || !got.FullCheck || f.engine.backUps != 2 || len(got.Unfinished) != 0 {
+		t.Fatalf("%d checks, %+v", *calls, got)
+	}
+
+	// One good check is enough.
+	f = setUp(t)
+	f.CheckAgain = []time.Duration{time.Millisecond, time.Millisecond}
+	calls = fails(f, 0)
+	if got := f.expect(t, context.Background(), Succeeded, ""); *calls != 1 || got.ChecksFailed != 0 {
+		t.Fatalf("%d checks, %+v", *calls, got)
+	}
+
+	// Real damage is still damage after the last check.
+	f = setUp(t)
+	f.CheckAgain = []time.Duration{time.Millisecond, time.Millisecond}
+	calls = fails(f, 99)
+	f.expect(t, context.Background(), Failed, VerificationFailed)
+	if *calls != 3 {
+		t.Fatalf("%d checks", *calls)
+	}
+
+	// The drive is gone for a moment at the very end: everything is read again.
+	f = setUp(t)
+	f.CheckAgain = []time.Duration{time.Millisecond}
+	calls = fails(f, 0)
+	f.drive.see = func(call int) (recovery.DestinationObservation, error) {
+		if call == 3 {
+			return recovery.DestinationObservation{}, broken
+		}
+		return good, nil
+	}
+	if got := f.expect(t, context.Background(), Succeeded, ""); *calls != 2 || got.ChecksFailed != 1 {
+		t.Fatalf("%d checks, %+v", *calls, got)
+	}
+
+	// A stop does not have to wait.
+	f = setUp(t)
+	f.CheckAgain = []time.Duration{time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	f.engine.onVerify = func() error { cancel(); return broken }
+	f.expect(t, ctx, Canceled, Stopped)
+}

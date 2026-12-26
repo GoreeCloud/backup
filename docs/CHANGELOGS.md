@@ -1,6 +1,6 @@
 # Changelogs
 
-Internal document revision: rev.18. Last edited: 2026-12-26T10:09:59+00:00.
+Internal document revision: rev.19. Last edited: 2026-12-26T11:57:45+00:00.
 Unreleased: clean-slate original documentation and offline recovery-evidence and storage eligibility reference rules. No engine import, release or deployment.
 
 Unreleased: opt-in RAM-backed synthetic Kopia backup, 100% content verification, wrong-password rejection and byte-identical restore; no operational integration.
@@ -38,3 +38,5 @@ Unreleased: several folders in one settings file, each with its own history, and
 Unreleased: `full_check_days` lets a backup read back only what is new, with a full check every few days. The pause of an app is shorter, because its files are read once before it. **Fixed:** a check could read from Kopia's cache instead of the repository and so miss damage to older data; the cache is now emptied before every check.
 
 Unreleased: a socket in a folder no longer stops its backup. Sockets hold no data; they are left out and counted. Named pipes and devices still need `accept`.
+
+Unreleased: a check that fails is tried again, after one and after five minutes, so that a connection lost for a moment does not cost a finished backup. `run` and `status` say when that was needed.
