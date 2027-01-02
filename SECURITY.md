@@ -1,7 +1,7 @@
 # Security
 
-Internal document revision: rev.7. Last edited: 2026-12-23T17:18:59+00:00.
-This is a development version and not ready for real data. `gc-backup` writes encrypted backups to an enrolled drive and reads a passphrase from a private file. It has no network service, no user accounts and no connection to GoreeCloud Identity: whoever controls the account can back up, restore and remove. If something is missing or unclear, it stops, and never writes somewhere else instead. Public files hold no private addresses or defaults. Report a suspected exposure privately to the maintainer, and never put secrets in an issue.
+Internal document revision: rev.8. Last edited: 2027-01-02T02:43:24+00:00.
+This is a development version and not ready for real data. `gc-backup` writes encrypted backups to an enrolled drive and reads a passphrase from a private file. It has no network service, no user accounts and no connection to GoreeCloud Identity: whoever controls the account can back up, restore and remove. If something is missing or unclear, it stops, and never writes somewhere else instead. Public files hold no private addresses or defaults. Report security problems to GoreeCloud Support, as described under [Report a problem](#report-a-problem). Never put secrets in an issue.
 
 Recovery Passport uses Go standard-library Ed25519 verification over exact document bytes; external approved signer and independently trusted public key are prerequisites. This is not a new cryptographic protocol or a credential. No automatic key trust, production signing or identity/revocation integration. Do not put private identifiers, paths or secrets in documents; no authorization is derived from them.
 
@@ -16,3 +16,13 @@ Removing backups uses a separate connection type that backup jobs never receive.
 The `vouch` signing key is an unencrypted private file on the computer with the drive, readable only by its owner. It proves where a drive is and gives no access to backups. `gc-backup` refuses a key file that others can read and never overwrites one.
 
 The programs for `alert` and `pause` run with the rights of the account. `gc-backup` runs one only if it belongs to that account or the administrator and nobody else can change it, without a shell, and drops its output.
+
+## Report a problem
+
+Security problems in Backup go to **GoreeCloud Support**, like those of every GoreeCloud product. Please don't open a public issue.
+
+1. Open the [private form](https://github.com/GoreeCloud/support/security/advisories/new). Only GoreeCloud can read what you write there. You need a GitHub account.
+2. Write "Backup", and the version or the commit.
+3. Say what happens and how to make it happen again. Leave out passwords, keys and personal data, yours and those of other people.
+
+Support has no server of its own yet. Until it has, this form on GitHub takes its place.
